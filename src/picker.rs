@@ -1,0 +1,597 @@
+use crate::{
+    browser::{Destination, Link},
+    menu::Menu,
+    preferences::Catalog,
+    ui::{self, Palette},
+};
+use gpui::{
+    AppContext, ClickEvent, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, Render, Role, Size, StatefulInteractiveElement, Styled,
+    Window, div, img, px, rgb, size,
+};
+use std::{collections::VecDeque, path::PathBuf};
+
+const PAGE: usize = 6;
+
+struct OriginTooltip(String);
+
+impl Render for OriginTooltip {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let colors = Palette::new(window);
+        div()
+            .id("full-origin")
+            .max_w(px(380.))
+            .max_h(px(144.))
+            .overflow_y_scroll()
+            .p(px(10.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(colors.border))
+            .bg(rgb(colors.card))
+            .text_color(rgb(colors.fg))
+            .text_size(px(13.))
+            .child(self.0.clone())
+    }
+}
+
+fn origin_heading(title: String) -> impl IntoElement + Styled {
+    let full = title.clone();
+    div()
+        .id("heading")
+        .role(Role::Heading)
+        .aria_label(title.clone())
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis_middle()
+        .text_size(px(17.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .hoverable_tooltip(move |_, cx| cx.new(|_| OriginTooltip(full.clone())).into())
+        .child(title)
+}
+
+#[derive(Default)]
+pub struct Pending {
+    links: VecDeque<Link>,
+    selected: usize,
+    sequence: u64,
+}
+
+impl Pending {
+    pub fn receive(&mut self, urls: Vec<String>) {
+        self.links.extend(urls.into_iter().filter_map(Link::parse));
+    }
+
+    pub fn destinations(&self, catalog: &Catalog) -> Vec<Destination> {
+        if self.links.is_empty() {
+            return vec![];
+        }
+        catalog.preferences.filter(catalog.choices.clone())
+    }
+
+    pub fn size(&self, count: usize) -> Size<Pixels> {
+        size(px(436.), px(132. + 60. * count.clamp(1, PAGE) as f32))
+    }
+
+    fn step(&mut self, count: usize, backwards: bool) {
+        if count > 0 {
+            self.selected = (self.selected + if backwards { count - 1 } else { 1 }) % count;
+        }
+    }
+
+    fn reselect(&mut self, old: &[Destination], new: &[Destination]) {
+        self.selected = old
+            .get(self.selected)
+            .and_then(|selected| {
+                let key = selected.key();
+                new.iter().position(|d| d.key() == key)
+            })
+            .unwrap_or(0);
+    }
+
+    fn advance(&mut self) {
+        self.links.pop_front();
+        self.selected = 0;
+        self.sequence += 1;
+    }
+
+    // A second click can arrive after the first link has already been processed.
+    fn accepts_click(&self, sequence: u64, event: &ClickEvent) -> bool {
+        sequence == self.sequence && event.click_count() == 1
+    }
+}
+
+pub struct Picker {
+    focus: FocusHandle,
+    _catalog: gpui::Subscription,
+    choices: Vec<Destination>,
+    pending: Pending,
+    busy: bool,
+    notice: Option<&'static str>,
+    icon: Option<PathBuf>,
+}
+
+impl Picker {
+    pub fn new(
+        choices: Vec<Destination>,
+        pending: Pending,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Self {
+            focus,
+            _catalog: cx.observe_global_in::<Catalog>(window, Self::refresh),
+            choices,
+            pending,
+            busy: false,
+            notice: None,
+            icon: ui::mark(),
+        }
+    }
+
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let choices = self.pending.destinations(cx.global());
+        self.pending.reselect(&self.choices, &choices);
+        if self.choices.len() != choices.len() {
+            window.resize(self.pending.size(choices.len()));
+        }
+        self.choices = choices;
+        cx.notify();
+    }
+
+    pub fn receive(&mut self, urls: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self.pending.links.is_empty();
+        self.pending.receive(urls);
+        if first {
+            self.refresh(window, cx);
+        }
+        window.activate_window();
+        cx.notify();
+    }
+
+    fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending.advance();
+        self.notice = None;
+        if self.pending.links.is_empty() {
+            window.remove_window();
+        } else {
+            cx.activate(true);
+            window.activate_window();
+            cx.notify();
+        }
+    }
+
+    fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(link) = self.pending.links.front().cloned() else {
+            return;
+        };
+        if self.choices.is_empty() && index == 0 {
+            cx.global::<Menu>().show_settings();
+            return;
+        }
+        let Some(choice) = self.choices.get(index).cloned() else {
+            return;
+        };
+        let prefs = &cx.global::<Catalog>().preferences;
+        if let Some(updated) = prefs.changed_on_disk() {
+            cx.global_mut::<Catalog>().preferences = updated;
+            self.notice = Some("設定が変更されました。選び直してください");
+            self.refresh(window, cx);
+            return;
+        }
+        if !prefs.allows(&choice) {
+            self.refresh(window, cx);
+            return;
+        }
+        self.busy = true;
+        self.notice = None;
+        cx.notify();
+        let task = cx.background_spawn(async move { choice.open(&link) });
+        cx.spawn_in(window, async move |this, cx| {
+            let ok = task.await;
+            let _ = this.update_in(cx, |picker, window, cx| {
+                picker.busy = false;
+                if ok {
+                    picker.advance(window, cx);
+                } else {
+                    picker.notice = Some("起動できませんでした。選び直してください");
+                    cx.set_global(Catalog::load());
+                    picker.refresh(window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ui::shortcut(event, window, cx) || self.busy {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        let mods = &event.keystroke.modifiers;
+        let count = self.choices.len();
+        match key {
+            "escape" if !event.is_held => self.advance(window, cx),
+            "up" | "down" | "tab" => {
+                self.pending
+                    .step(count, key == "up" || (key == "tab" && mods.shift));
+                cx.notify();
+            }
+            "enter" | "return" if !event.is_held => self.choose(self.pending.selected, window, cx),
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" if !event.is_held => {
+                self.choose(usize::from(key.as_bytes()[0] - b'1'), window, cx);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Render for Picker {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Palette {
+            base,
+            fg,
+            sub,
+            hover,
+            picked,
+            accent,
+            ..
+        } = Palette::new(window);
+        let setup = !self.pending.links.is_empty() && self.choices.is_empty();
+        let links = &self.pending.links;
+        let title = match links.front() {
+            Some(link) => link.origin.clone(),
+            None => "このリンクは開けません".into(),
+        };
+        let sequence = self.pending.sequence;
+        let label = if setup && !cx.global::<Catalog>().preferences.readable() {
+            "設定を読み込めないため、リンクを保留しています".to_string()
+        } else if let Some(notice) = self.notice {
+            notice.to_string()
+        } else if self.busy {
+            "開いています…".into()
+        } else if setup {
+            "開ける候補がありません".into()
+        } else if links.is_empty() {
+            "リンクの形式を確認してください".into()
+        } else if links.len() > 1 {
+            format!("開くブラウザを選択   ·   残り {} 件", links.len())
+        } else {
+            "開くブラウザを選択".into()
+        };
+
+        let mut header = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(4.))
+            .h(px(62.));
+        if let Some(path) = self.icon.clone() {
+            header = header.child(img(path).size(px(44.)));
+        }
+        header = header.child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(origin_heading(title))
+                .child(div().text_size(px(12.)).text_color(rgb(sub)).child(label)),
+        );
+
+        let mut body = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p(px(14.))
+            .bg(rgb(base))
+            .text_color(rgb(fg))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .child(header);
+
+        let count = self.choices.len() + usize::from(setup);
+        if links.is_empty() {
+            body = body.child(
+                div()
+                    .h(px(60.))
+                    .flex()
+                    .items_center()
+                    .child("HTTP と HTTPS のリンクに対応しています。"),
+            );
+        }
+        let start = self.pending.selected / PAGE * PAGE;
+        for i in start..(start + PAGE).min(count) {
+            let (name, detail) = if setup {
+                (
+                    "設定を開く".into(),
+                    "ブラウザまたはプロファイルをオンにしてください".into(),
+                )
+            } else {
+                self.choices[i].labels()
+            };
+            let rendered = self.choices.get(i).cloned();
+            let active = self.pending.selected == i;
+            let badge = if i < 9 {
+                (i + 1).to_string()
+            } else {
+                "·".into()
+            };
+            let row = div()
+                .id(("choice", i))
+                .role(Role::Button)
+                .aria_label(format!("{name}、{detail}"))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .h(px(56.))
+                .mb(px(4.))
+                .px(px(12.))
+                .rounded(px(10.))
+                .bg(rgb(if active { picked } else { base }))
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(if active { picked } else { hover })))
+                .on_click(cx.listener(move |this, event, window, cx| {
+                    if this.pending.accepts_click(sequence, event)
+                        && this.choices.get(i) == rendered.as_ref()
+                    {
+                        this.choose(i, window, cx);
+                    }
+                }))
+                .child(
+                    div()
+                        .size(px(26.))
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .rounded(px(7.))
+                        .bg(rgb(if active { accent } else { hover }))
+                        .text_color(rgb(if active { base } else { sub }))
+                        .text_size(px(13.))
+                        .child(badge),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(15.))
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(rgb(sub))
+                                .text_size(px(12.))
+                                .child(detail),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(accent))
+                        .child(if active { "↵" } else { "" }),
+                );
+            body = body.child(row);
+        }
+        let mut footer = div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_between()
+            .px(px(6.))
+            .text_color(rgb(sub))
+            .text_size(px(12.))
+            .child(if count == 0 {
+                ""
+            } else {
+                "↑ ↓  選択     ↵  開く"
+            });
+        if count > PAGE {
+            let next = if start + PAGE < count {
+                start + PAGE
+            } else {
+                0
+            };
+            footer = footer.child(
+                div()
+                    .id("next")
+                    .role(Role::Button)
+                    .aria_label("次の候補を表示")
+                    .cursor_pointer()
+                    .child(format!(
+                        "{} / {}   次へ ›",
+                        start / PAGE + 1,
+                        count.div_ceil(PAGE)
+                    ))
+                    .on_click(cx.listener(move |this, event, _, cx| {
+                        if this.pending.accepts_click(sequence, event) && next < this.choices.len()
+                        {
+                            this.pending.selected = next;
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        body.child(
+            footer.child(
+                div()
+                    .id("cancel")
+                    .role(Role::Button)
+                    .aria_label("キャンセル")
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(rgb(fg)))
+                    .child("Esc  キャンセル")
+                    .on_click(cx.listener(move |this, event, window, cx| {
+                        if !this.busy && this.pending.accepts_click(sequence, event) {
+                            this.advance(window, cx);
+                        }
+                    })),
+            ),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn second_click_and_stale_input_cannot_process_the_next_link() {
+        let click = |click_count| {
+            ClickEvent::Mouse(gpui::MouseClickEvent {
+                up: gpui::MouseUpEvent {
+                    click_count,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let mut pending = Pending::default();
+        pending.receive(vec![
+            "https://first.test/".into(),
+            "https://next.test/".into(),
+        ]);
+        let first = pending.sequence;
+        assert!(pending.accepts_click(first, &click(1)));
+        // Cancel and a successful launch both advance the queue before the second click.
+        pending.advance();
+        assert!(!pending.accepts_click(first, &click(1)));
+        for count in [2, 3] {
+            assert!(!pending.accepts_click(first, &click(count)));
+            assert!(!pending.accepts_click(pending.sequence, &click(count)));
+        }
+        assert_eq!(pending.links.front().unwrap().origin, "https://next.test");
+        assert!(pending.accepts_click(pending.sequence, &click(1)));
+    }
+
+    #[test]
+    fn long_origins_keep_both_ends_and_never_include_the_query() {
+        let prefix = "abcdefghij.".repeat(6);
+        for suffix in ["work.test:8443", "home.test:8444"] {
+            let link = Link::parse(format!(
+                "https://{prefix}{suffix}/private?secret=1#fragment"
+            ))
+            .unwrap();
+            assert_eq!(link.origin, format!("https://{prefix}{suffix}"));
+            let mut heading = origin_heading(link.origin);
+            assert!(matches!(
+                heading.text_style().text_overflow,
+                Some(gpui::TextOverflow::TruncateMiddle(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn rediscovery_updates_a_renamed_profile_without_consuming_the_link() {
+        let f = crate::browser::tests::Fixture::with_profiles();
+        let snapshot = || Catalog {
+            choices: f.choices(),
+            preferences: f.preferences(),
+        };
+        let mut pending = Pending::default();
+        pending.receive(vec!["https://waiting.test/".into()]);
+        let old = pending.destinations(&snapshot());
+        pending.step(old.len(), false);
+        f.state(r#"{"profile":{"info_cache":{"Profile 1":{"name":"変更後"}}}}"#);
+        let refreshed = snapshot();
+        let new = pending.destinations(&refreshed);
+        pending.reselect(&old, &new);
+        assert_eq!(pending.selected, 0);
+        assert_eq!(new[0].key(), old[1].key());
+        assert_eq!(new[0].labels(), refreshed.choices[0].labels());
+        assert_eq!(new[0].labels().0, "変更後");
+        assert_eq!(
+            pending.links.front().unwrap().origin,
+            "https://waiting.test"
+        );
+    }
+
+    #[test]
+    fn live_settings_changes_preserve_selection_and_pending_links() {
+        let f = crate::browser::tests::Fixture::with_profiles();
+        let mut pending = Pending::default();
+        pending.receive(vec![
+            "https://first.test/".into(),
+            "https://next.test/".into(),
+        ]);
+        let all = f.choices();
+        pending.step(all.len(), true);
+        let prefs = f.preferences().toggled(&all[0].key()).unwrap();
+        let filtered = prefs.filter(f.choices());
+        pending.reselect(&all, &filtered);
+        assert_eq!(pending.selected, 1);
+        assert_eq!(filtered[pending.selected].browser_name(), "Safari");
+        let none = prefs
+            .toggled("Safari")
+            .unwrap()
+            .toggled("Google Chrome")
+            .unwrap()
+            .filter(f.choices());
+        pending.reselect(&filtered, &none);
+        assert!(none.is_empty());
+        assert_eq!(pending.selected, 0);
+        pending.reselect(&none, &all);
+        assert_eq!(pending.links.len(), 2);
+        assert_eq!(pending.links.front().unwrap().origin, "https://first.test");
+    }
+
+    #[test]
+    fn additional_links_do_not_replace_the_active_link_or_choice() {
+        let mut pending = Pending::default();
+        assert!(pending.links.is_empty());
+        pending.receive(vec!["https://a.test/".into(), "file:///invalid".into()]);
+        pending.step(3, true);
+        pending.receive(vec!["https://b.test/".into()]);
+        assert_eq!(pending.selected, 2);
+        assert_eq!(pending.links[0].origin, "https://a.test");
+        pending.advance();
+        assert_eq!(pending.selected, 0);
+        assert_eq!(pending.links[0].origin, "https://b.test");
+        pending.advance();
+        assert!(pending.links.is_empty());
+    }
+
+    #[test]
+    fn invalid_input_never_enqueues_a_link() {
+        let mut pending = Pending::default();
+        pending.receive(vec!["file:///x".into()]);
+        assert!(pending.links.is_empty());
+        pending.step(0, false);
+        assert_eq!(pending.selected, 0);
+    }
+
+    #[test]
+    fn navigation_reaches_the_next_page_and_wraps_both_ways() {
+        let mut pending = Pending::default();
+        pending.receive(vec!["https://a.test/".into()]);
+        for _ in 0..PAGE {
+            pending.step(PAGE + 1, false);
+        }
+        assert_eq!(pending.selected, PAGE);
+        pending.step(PAGE + 1, false);
+        assert_eq!(pending.selected, 0);
+        pending.step(PAGE + 1, true);
+        assert_eq!(pending.selected, PAGE);
+    }
+
+    #[test]
+    fn a_later_valid_link_recovers_from_invalid_input() {
+        let mut pending = Pending::default();
+        pending.receive(vec!["file:///x".into()]);
+        pending.receive(vec!["https://example.test/a".into()]);
+        assert_eq!(pending.links.len(), 1);
+        assert_eq!(pending.links[0].origin, "https://example.test");
+    }
+}

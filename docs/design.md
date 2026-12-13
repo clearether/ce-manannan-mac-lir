@@ -1,0 +1,36 @@
+# 調査、要件定義、設計
+
+## 目的と調査結果
+
+外部アプリのリンクを仕事用と個人用のどちらに渡すか、その場で決められるようにする。[Switchbar](https://webcatalog.io/ja/switchbar) と [Velja](https://sindresorhus.com/velja) が提供する手動選択を参考にした。選択候補はメニューバーから設定し、リンクごとに利用者が開く先を選ぶ。自動振り分け、リンクの展開・書き換え、同期、アカウント機能は設けない。
+
+[GPUI](https://gpui.rs/docs/) の macOS 実装は [Launch Services の URL イベント](https://github.com/zed-industries/gpui/blob/main/crates/gpui_platform_macos/src/platform.rs) を [Application::on_open_urls](https://docs.rs/gpui/latest/gpui/struct.Application.html#method.on_open_urls) に渡す。Rust と GPUI で一つのアプリにまとめる。Swift との連携用プロセスは不要。描画は Metal を利用する。[シェーダーのコンパイル方法](https://github.com/zed-industries/gpui/blob/main/crates/gpui_platform_apple/build.rs) はビルド環境に合わせる。
+
+## 要件と処理
+
+1. `Resources/Info.plist` の [CFBundleURLTypes](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleurltypes) に http と https を登録する。ユーザーがシステム設定で既定のブラウザを指定する。URL を伴わない起動では候補の設定画面を表示する。
+2. `src/main.rs` で起動前にイベント受信を登録する。画面ができる前の通知はチャネルで受ける。`src/picker.rs` の待ち行列は、複数リンクを受信順に一件ずつ扱う。処理中に新しい URL が来ても、現在の候補が存在する限り同じ選択を保つ。
+3. `src/browser.rs` が URL を検査する。認証情報付き、ホストなし、HTTP(S) 以外は受け付けない。表示には正規化済みのオリジンを使い、転送には受信した文字列を使う。長いオリジンは中央を省略し、ホスト末尾とポートを残す。ツールチップとアクセシビリティ用ラベルには省略前のオリジンを使う。
+4. ブラウザを標準のアプリ配置先で探索する。Chromium 系は [ユーザーデータの保存先](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/user_data_dir.md) の `Local State` にある [profile.info_cache](https://chromium.googlesource.com/chromium/src/+/bddfeda54e0f2d1d3cb4a3b1bed1ec3d28e1c1b2/chrome/common/pref_names.cc) を読む。対象は実在する通常ディレクトリの Default と Profile 数字。名前のほかに保存先の識別子を併記する。非表示、一時用、シンボリックリンクは候補から除外する。
+5. 選択後にブラウザの識別子、プロファイルの存在と名前を再確認する。ブラウザ単位では `/usr/bin/open -a <app> -u <URL>` を使う。プロファイル単位では `open -n -a <app> --args` に [Chromium のプロファイル指定](https://chromium.googlesource.com/chromium/src/+/lkgr/chrome/common/chrome_switches.h) と URL を個別の引数として渡す。シェルを介さない。既定ブラウザへの再転送は行わない。
+6. 転送中は重複入力を止める。クリック回数と表示中のリンクの通し番号を確認し、ダブルクリックの2回目や前のリンクに対する操作を無視する。起動要求の失敗時はエラーを表示し、リンクを保持して候補を再検出し、再選択を待つ。キャンセル時には起動しない。最後の処理後に選択画面を閉じ、次の URL を待つ。
+
+候補の検出時と起動コマンドの作成時に、Foundation で XML またはバイナリの `Info.plist` を都度読み込み、[CFBundleIdentifier](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleidentifier) と対応ブラウザの ID を大文字小文字を区別せず照合する。対応表の確認には [Apple のブラウザ情報](https://github.com/apple/password-manager-resources/blob/main/quirks/web-browser-extension-distribution-information.json) も利用した。識別子の欠落、型の不一致、値の不一致は拒否する。この照合は同名の別アプリへの誤転送を防ぐためのもので、ブラウザの署名や発行元の検証は行わない。
+
+ブラウザの設定ファイルは内部仕様のため、将来変更される可能性がある。プロファイル指定の最終的な扱いはブラウザに依存する。`open` が成功した時点で分かるのは起動要求の受理まで。目的のプロファイルにタブが作られたかは実機で確認する。
+
+## メニューバーと候補の設定
+
+- `src/menu.rs` が AppKit の [NSStatusBar](https://developer.apple.com/documentation/appkit/nsstatusbar) に [NSStatusItem](https://developer.apple.com/documentation/appkit/nsstatusitem) を置く。項目とアクションの受信先はアプリの存続中保持する。メニューは「設定…」と終了の2項目。ブラウザのアイコンは設定画面を開くときに Mac 上のアプリから取得する。
+- `src/main.rs` が URL、設定表示、終了のイベントを一つのチャネルから受け取り、画面ごとに一つのウィンドウを開く。ウィンドウを閉じた後のイベントでは必要な画面を作り直す。明示的に終了するまで常駐する。定期的なポーリングやログイン項目の登録は行わない。
+- `src/settings.rs` はブラウザをまとめて切り替える行と、個別プロファイルの行を表示する。親をオフにすると子は操作不可になる。親を再びオンにすると以前の子の状態を復元する。候補の検出範囲は選択画面と共通。
+- `src/preferences.rs` は無効にしたブラウザ名と「ブラウザ名/プロファイルディレクトリ」を JSON 配列で保存する。同名のプロファイルや別ブラウザの Default を区別し、表示名を変更しても設定を引き継ぐ。一時ファイルを書き込み、既存ファイルを置換する直前に再読込する。読取に失敗した場合や、別の操作で内容が変わっていた場合は置換を中止し、ディスク上の状態を再読込する。設定が読み取れない間は候補を表示しない。
+- URL 受信時、設定表示時、起動失敗時に候補と設定を読み直し、GPUI の共有状態 `Catalog` 経由で両画面を同期する。リンク選択時にも設定ファイルを再確認し、変更があれば転送せずに一覧を更新する。個別の除外があるブラウザでプロファイルが取得できないときは、プロファイル指定なしの起動を抑止する。候補が0件なら設定を開く操作を表示する。起動直前にも有効な候補か確認する。
+
+## 検証手順
+
+- `cargo test --locked` で不正 URL、オリジン表示、壊れた設定、プロファイルの順序と同名表示、起動引数、候補の消失、複数 URL とキャンセルを検証する。合成データでブラウザの入れ替え、長い接続先の省略位置、連続クリック、親子の切り替え、名前の変更、全件オフ、保存と再読込、常駐中の設定ファイル破損、保存失敗も確認する。既定設定の変更や実ブラウザの起動は行わない。
+- `Scripts/package_app.sh` でリリースビルド、アイコン生成、plist 構文検査、署名検証、実行ファイル種別と容量の確認を行う。
+- 手動確認ではまず README の明示起動で Esc と閉じる操作を試す。次にブラウザの未起動時と起動中の両方で別々のプロファイルを選び、目的のプロファイルだけにタブが一つ増えるか確認する。
+- 連続する二件を受信したときは、一件目を Esc で取り消し、二件目だけを開く。明暗両方の外観、長いホスト名、候補が七件以上のページ移動、メニューから終了したときにプロセスが残らないことも確認する。
+- 設定と選択画面を両方閉じて、帆船アイコンが残ることを確認する。再度リンクを開き、設定画面で一部の候補をオフにする。候補数と選択画面の一致、全件オフからの復帰、子の状態の保持、アプリ再起動後の反映を確認する。確認後は元の設定に戻す。

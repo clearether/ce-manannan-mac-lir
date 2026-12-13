@@ -1,0 +1,32 @@
+[package]
+name = "ce-manannan"
+version = "0.2.1"
+edition = "2024"
+publish = false
+
+[features]
+default = ["runtime-shaders"]
+runtime-shaders = ["gpui_platform/runtime_shaders"]
+
+[dependencies]
+async-channel = "2"
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "NSBitmapImageRep", "NSButton", "NSControl", "NSGraphicsContext",
+    "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSResponder",
+    "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWorkspace",
+    "objc2-core-foundation", "objc2-core-graphics",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSObject",
+    "NSPropertyList", "NSString", "objc2-core-foundation",
+] }
+serde_json = "1"
+url = "2"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = "debuginfo"
