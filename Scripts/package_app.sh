@@ -11,6 +11,10 @@ else
 fi
 Scripts/icon.sh
 app=build/ce-manannan.app
+if [[ -L "$app" || ( -e "$app" && ! -d "$app" ) ]]; then
+  # Finder can leave an alias behind after moving the app to Applications.
+  app=build/package/ce-manannan.app
+fi
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 install -m 755 target/release/ce-manannan "$contents/MacOS/ce-manannan"

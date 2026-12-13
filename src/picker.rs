@@ -54,9 +54,31 @@ pub struct Pending {
     links: VecDeque<Link>,
     selected: usize,
     sequence: u64,
+    guarded: bool,
+    confirmed: bool,
 }
 
 impl Pending {
+    pub fn protect(&mut self) {
+        self.guarded = true;
+        self.confirmed = false;
+    }
+
+    fn needs_choice(&self) -> bool {
+        self.guarded && !self.confirmed
+    }
+
+    fn number(&mut self, index: usize, count: usize) -> bool {
+        if !self.guarded {
+            return true;
+        }
+        if index < count {
+            self.selected = index;
+            self.confirmed = true;
+        }
+        false
+    }
+
     pub fn receive(&mut self, urls: Vec<String>) {
         self.links.extend(urls.into_iter().filter_map(Link::parse));
     }
@@ -74,11 +96,19 @@ impl Pending {
 
     fn step(&mut self, count: usize, backwards: bool) {
         if count > 0 {
-            self.selected = (self.selected + if backwards { count - 1 } else { 1 }) % count;
+            if self.needs_choice() {
+                self.confirmed = true;
+                if backwards {
+                    self.selected = count - 1;
+                }
+            } else {
+                self.selected = (self.selected + if backwards { count - 1 } else { 1 }) % count;
+            }
         }
     }
 
     fn reselect(&mut self, old: &[Destination], new: &[Destination]) {
+        let before = old.get(self.selected);
         self.selected = old
             .get(self.selected)
             .and_then(|selected| {
@@ -86,12 +116,19 @@ impl Pending {
                 new.iter().position(|d| d.key() == key)
             })
             .unwrap_or(0);
+        if before != new.get(self.selected) {
+            self.confirmed = false;
+        }
     }
 
     fn advance(&mut self) {
         self.links.pop_front();
         self.selected = 0;
         self.sequence += 1;
+        self.confirmed = false;
+        if self.links.is_empty() {
+            self.guarded = false;
+        }
     }
 
     // A second click can arrive after the first link has already been processed.
@@ -103,6 +140,8 @@ impl Pending {
 pub struct Picker {
     focus: FocusHandle,
     _catalog: gpui::Subscription,
+    _activation: gpui::Subscription,
+    pressed: Option<(u64, usize)>,
     choices: Vec<Destination>,
     pending: Pending,
     busy: bool,
@@ -118,10 +157,23 @@ impl Picker {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
+        let bus = cx.global::<Menu>().bus().clone();
+        bus.picker_front.set(window.is_window_active());
+        let on_close = bus.clone();
+        cx.on_release(move |_, _| on_close.picker_front.set(false))
+            .detach();
         window.focus(&focus, cx);
         Self {
             focus,
             _catalog: cx.observe_global_in::<Catalog>(window, Self::refresh),
+            _activation: cx.observe_window_activation(window, move |picker, window, cx| {
+                bus.picker_front.set(window.is_window_active());
+                picker.pressed = None;
+                if window.is_window_active() && bus.settings_open.get() {
+                    picker.protect(cx);
+                }
+            }),
+            pressed: None,
             choices,
             pending,
             busy: false,
@@ -132,6 +184,9 @@ impl Picker {
 
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let choices = self.pending.destinations(cx.global());
+        if choices != self.choices {
+            self.pressed = None;
+        }
         self.pending.reselect(&self.choices, &choices);
         if self.choices.len() != choices.len() {
             window.resize(self.pending.size(choices.len()));
@@ -140,7 +195,22 @@ impl Picker {
         cx.notify();
     }
 
-    pub fn receive(&mut self, urls: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn protect(&mut self, cx: &mut Context<Self>) {
+        self.pending.protect();
+        self.pressed = None;
+        cx.notify();
+    }
+
+    pub fn receive(
+        &mut self,
+        urls: Vec<String>,
+        protected: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if protected {
+            self.protect(cx);
+        }
         let first = self.pending.links.is_empty();
         self.pending.receive(urls);
         if first {
@@ -217,14 +287,23 @@ impl Picker {
         let count = self.choices.len();
         match key {
             "escape" if !event.is_held => self.advance(window, cx),
-            "up" | "down" | "tab" => {
+            "up" | "down" | "tab" if !self.pending.guarded || !event.is_held => {
                 self.pending
                     .step(count, key == "up" || (key == "tab" && mods.shift));
                 cx.notify();
             }
-            "enter" | "return" if !event.is_held => self.choose(self.pending.selected, window, cx),
+            "enter" | "return"
+                if !event.is_held && (!self.pending.needs_choice() || count == 0) =>
+            {
+                self.choose(self.pending.selected, window, cx)
+            }
             "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" if !event.is_held => {
-                self.choose(usize::from(key.as_bytes()[0] - b'1'), window, cx);
+                let index = usize::from(key.as_bytes()[0] - b'1');
+                if self.pending.number(index, count) {
+                    self.choose(index, window, cx);
+                } else {
+                    cx.notify();
+                }
             }
             _ => {}
         }
@@ -259,6 +338,8 @@ impl Render for Picker {
             "開ける候補がありません".into()
         } else if links.is_empty() {
             "リンクの形式を確認してください".into()
+        } else if self.pending.needs_choice() {
+            "候補を選択してください".into()
         } else if links.len() > 1 {
             format!("開くブラウザを選択   ·   残り {} 件", links.len())
         } else {
@@ -317,7 +398,7 @@ impl Render for Picker {
                 self.choices[i].labels()
             };
             let rendered = self.choices.get(i).cloned();
-            let active = self.pending.selected == i;
+            let active = self.pending.selected == i && !self.pending.needs_choice();
             let badge = if i < 9 {
                 (i + 1).to_string()
             } else {
@@ -337,9 +418,20 @@ impl Render for Picker {
                 .bg(rgb(if active { picked } else { base }))
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(if active { picked } else { hover })))
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, _| {
+                        this.pressed =
+                            (window.is_window_active() && !event.first_mouse && !this.busy)
+                                .then_some((sequence, i));
+                    }),
+                )
                 .on_click(cx.listener(move |this, event, window, cx| {
+                    let pressed = this.pressed.take();
                     if this.pending.accepts_click(sequence, event)
                         && this.choices.get(i) == rendered.as_ref()
+                        && (!this.pending.guarded
+                            || (window.is_window_active() && pressed == Some((sequence, i))))
                     {
                         this.choose(i, window, cx);
                     }
@@ -395,6 +487,8 @@ impl Render for Picker {
             .text_size(px(12.))
             .child(if count == 0 {
                 ""
+            } else if self.pending.guarded && !setup {
+                "↑ ↓ 数字で選択  ↵ 開く"
             } else {
                 "↑ ↓  選択     ↵  開く"
             });
@@ -419,6 +513,7 @@ impl Render for Picker {
                         if this.pending.accepts_click(sequence, event) && next < this.choices.len()
                         {
                             this.pending.selected = next;
+                            this.pending.confirmed = false;
                             cx.notify();
                         }
                     })),
@@ -593,5 +688,47 @@ mod tests {
         pending.receive(vec!["https://example.test/a".into()]);
         assert_eq!(pending.links.len(), 1);
         assert_eq!(pending.links[0].origin, "https://example.test");
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    #[test]
+    fn late_events_and_completion_never_confirm_a_different_link() {
+        let mut p = Pending::default();
+        p.receive(vec!["https://one.test/".into()]);
+        assert!(p.number(0, 2));
+        p.protect();
+        assert!(p.needs_choice());
+        assert!(!p.number(7, 2));
+        assert!(p.needs_choice());
+        p.receive(vec!["https://two.test/".into()]);
+        assert!(p.needs_choice());
+        assert!(!p.number(1, 2));
+        assert_eq!(p.selected, 1);
+        assert!(!p.needs_choice());
+        p.advance();
+        assert!(p.needs_choice());
+        p.step(2, false);
+        assert_eq!(p.selected, 0);
+        assert!(!p.needs_choice());
+        p.advance();
+        assert!(!p.guarded);
+    }
+
+    #[test]
+    fn previously_confirmed_choice_cannot_switch_profiles_on_refresh() {
+        let f = crate::browser::tests::Fixture::with_profiles();
+        let choices = f.choices();
+        let mut p = Pending::default();
+        p.protect();
+        p.step(choices.len(), false);
+        assert!(!p.needs_choice());
+        p.reselect(&choices, &choices[1..]);
+        assert!(p.needs_choice());
+        p.step(0, false);
+        assert!(p.needs_choice());
     }
 }

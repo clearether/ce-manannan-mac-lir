@@ -390,3 +390,17 @@ fn stale_window_cannot_overwrite_an_external_change() {
     assert!(!reloaded.enabled("Google Chrome/Default"));
     assert!(newer.changed_on_disk().is_none());
 }
+
+#[test]
+fn desktop_button_targets_the_dock_pane_in_system_settings() {
+    let cmd = desktop_settings_command();
+    assert_eq!(cmd.get_program(), "/usr/bin/open");
+    assert_eq!(
+        cmd.get_args().collect::<Vec<_>>(),
+        [
+            "-b",
+            "com.apple.systempreferences",
+            "x-apple.systempreferences:com.apple.Desktop-Settings.extension"
+        ]
+    );
+}

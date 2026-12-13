@@ -61,7 +61,7 @@ impl Browser {
     }
 }
 
-fn bundle_identifier(bytes: &[u8]) -> Option<String> {
+pub(crate) fn bundle_identifier(bytes: &[u8]) -> Option<String> {
     let data = NSData::with_bytes(bytes);
     // SAFETY: the optional out parameter for the detected plist format is null.
     let plist = unsafe {
@@ -298,10 +298,18 @@ impl Destination {
     }
 }
 
-pub fn open_settings() -> bool {
+fn desktop_settings_command() -> Command {
     let mut cmd = Command::new("/usr/bin/open");
-    cmd.args(["-b", "com.apple.systempreferences"]);
-    run(cmd)
+    cmd.args([
+        "-b",
+        "com.apple.systempreferences",
+        "x-apple.systempreferences:com.apple.Desktop-Settings.extension",
+    ]);
+    cmd
+}
+
+pub fn open_desktop_settings() -> bool {
+    run(desktop_settings_command())
 }
 
 fn run(mut cmd: Command) -> bool {

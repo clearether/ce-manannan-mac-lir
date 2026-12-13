@@ -32,4 +32,4 @@ if ! iconutil --convert icns "$iconset" --output "$out/AppIcon.icns" 2>"$out/ico
   ' "$iconset" > "$out/AppIcon.icns"
 fi
 sips -g pixelWidth "$out/AppIcon.icns" | grep -q 'pixelWidth: 1024'
-sips -z 96 96 Resources/AppIcon.png --out "$out/Mark.png" >/dev/null
+sips -z 192 192 Resources/AppIcon.png --out "$out/Mark.png" >/dev/null

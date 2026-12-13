@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'">
+<title>ce-manannan 設定画面のプレビュー</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --base: light-dark(#f6f8fb, #171c24);
+    --fg: light-dark(#132132, #f6f8fc);
+    --sub: light-dark(#4c6074, #b5c1cf);
+    --card: light-dark(#fff, #202832);
+    --border: light-dark(#dce3eb, #36414f);
+    --accent: light-dark(#006167, #77eee0);
+  }
+  * { box-sizing: border-box }
+  body { display: grid; place-items: center; min-height: 100vh; margin: 0; font: 13px/20px system-ui }
+  figure { margin: 0; width: min(824px, 100%) }
+  figcaption { text-align: center; margin-bottom: 12px }
+  main { display: grid; grid-template-columns: 1fr 357px; gap: 20px; padding: 20px;
+         background: var(--base); color: var(--fg); border-radius: 12px; min-height: 490px }
+  section { display: flex; flex-direction: column; gap: 9px }
+  aside { padding-left: 20px; border-left: 1px solid var(--border) }
+  aside section + section { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 16px }
+  h2 { margin: 0; font-size: 17px; line-height: 24px }
+  p { margin: 0; color: var(--sub) }
+  ul { margin: 6px 0 0; list-style: none; flex: 1; padding: 0; border-radius: 12px;
+       border: 1px solid var(--border); background: var(--card) }
+  li { padding: 15px; font-weight: 600; font-size: 15px }
+  li.profile { padding: 11px 15px 11px 52px; font-weight: 400; font-size: 14px }
+  li:last-child { border-top: 1px solid var(--border) }
+  li::after { content: ""; float: right; width: 16px; height: 16px; background: white;
+              border: 2px solid #078b85; border-left-width: 16px; border-radius: 12px }
+  span { padding: 6px 10px; border-radius: 8px; background: var(--card); border: 1px solid var(--border);
+         text-align: center; color: var(--accent); font-weight: 600 }
+  span.primary { background: var(--accent); color: var(--base); border-color: transparent }
+  strong { text-align: center }
+  img { display: block; margin: 0 auto 3px }
+  @media(max-width:700px) { main { grid-template-columns: 1fr } aside { border: 0; padding: 0 } }
+</style>
+</head>
+<body>
+<figure>
+  <figcaption>設定画面のプレビュー · 操作は Mac アプリで行えます。</figcaption>
+  <main>
+    <section>
+      <h2>リンクを開く候補</h2>
+      <p>オンにしたブラウザとプロファイルを表示します。</p>
+      <ul><li>Google Chrome</li><li class="profile">個人用</li><li class="profile">仕事用</li><li>Safari</li></ul>
+    </section>
+    <aside>
+      <section>
+        <h2>リンクを受け取る</h2>
+        <p>既定のブラウザにすると、メールやチャットの<br>リンクを開くたびに候補を選べます。</p>
+        <div>ほかのブラウザが既定です</div>
+        <span class="primary">既定のブラウザに設定</span>
+        <span>デスクトップと Dock を開く ↗</span>
+      </section>
+      <section>
+        <h2>ログイン時に起動</h2>
+        <p>帆船を「ログイン時に開く」へドラッグします。</p>
+        <strong><img src="../Resources/AppIcon.png" width="84" height="84" alt="" draggable="false">ce-manannan</strong>
+        <span>ログイン項目と機能拡張を開く ↗</span>
+      </section>
+    </aside>
+  </main>
+</figure>
+</body>
+</html>

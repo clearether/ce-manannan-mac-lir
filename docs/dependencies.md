@@ -9,9 +9,10 @@
 | [gpui](https://github.com/zed-industries/gpui/blob/main/LICENSE-APACHE) | 画面描画、イベント | Apache-2.0 |
 | [gpui_platform](https://github.com/zed-industries/gpui/blob/main/crates/gpui_platform/Cargo.toml) | macOS 統合 | Apache-2.0 |
 | [async-channel](https://docs.rs/crate/async-channel/latest) | 受信イベントの受け渡し | Apache-2.0 または MIT |
-| [objc2](https://docs.rs/crate/objc2/0.6.5) | メニューから Rust への通知 | MIT |
-| [objc2-app-kit](https://docs.rs/crate/objc2-app-kit/0.3.2) | メニューバー、インストール済みブラウザのアイコン | Zlib または Apache-2.0 または MIT |
-| [objc2-foundation](https://docs.rs/crate/objc2-foundation/0.3.2) | AppKit 用の文字列とデータ、Info.plist の読取 | MIT |
+| [block2](https://docs.rs/crate/block2/0.6.2) | 既定ブラウザの変更要求に対する完了通知 | MIT |
+| [objc2](https://docs.rs/crate/objc2/0.6.5) | メニュー通知、ServiceManagement の状態照会と設定画面の表示 | MIT |
+| [objc2-app-kit](https://docs.rs/crate/objc2-app-kit/0.3.2) | メニューバー、アプリアイコン、ファイルのドラッグ、既定の受け取り先の照会と変更要求 | Zlib または Apache-2.0 または MIT |
+| [objc2-foundation](https://docs.rs/crate/objc2-foundation/0.3.2) | バンドルと起動情報の読取、表示済みフラグ | MIT |
 | [serde_json](https://github.com/serde-rs/json/blob/master/Cargo.toml) | プロファイル一覧の読取と表示設定の保存 | MIT または Apache-2.0 |
 | [url](https://github.com/servo/rust-url/blob/main/url/Cargo.toml) | URL 検査 | MIT または Apache-2.0 |
 
@@ -19,7 +20,7 @@
 
 ## Apple Silicon 向けの依存確認
 
-0.2.1 の `Cargo.lock` を使い、`aarch64-apple-darwin` を対象に確認した。`cargo metadata` の外部パッケージ342件はすべてライセンスを宣言している。`cargo tree --edges normal` でたどれる通常依存はバージョン別に270件。ビルド時だけの依存もあるため、342件すべてがアプリに含まれるわけではない。
+0.3.2 の `Cargo.lock` を使い、`aarch64-apple-darwin` を対象に確認した。`cargo metadata` の外部パッケージ342件はすべてライセンスを宣言している。`cargo tree --edges normal` でたどれる通常依存はバージョン別に270件。ビルド時だけの依存もあるため、342件すべてがアプリに含まれるわけではない。
 
 MPL-2.0 を宣言する2件のうち、`cbindgen 0.28.0` は GPUI のビルド時に使う。`option-ext 0.2.0` はフォント処理からの通常依存で、[当該バージョンのソース](https://docs.rs/crate/option-ext/0.2.0/source/) を変更せずに使う。バイナリを外部配布する際は [Mozilla の FAQ](https://www.mozilla.org/en-US/MPL/2.0/FAQ/) と [MPL 第3条](https://www.mozilla.org/en-US/MPL/2.0/#responsibilities) に沿い、対象ソースの入手先を利用者に案内する。
 

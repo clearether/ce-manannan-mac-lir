@@ -8,7 +8,7 @@
 
 ## 要件と処理
 
-1. `Resources/Info.plist` の [CFBundleURLTypes](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleurltypes) に http と https を登録する。ユーザーがシステム設定で既定のブラウザを指定する。URL を伴わない起動では候補の設定画面を表示する。
+1. `Resources/Info.plist` の [CFBundleURLTypes](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleurltypes) に http と https、`CFBundleDocumentTypes` に HTML と XHTML を宣言する。初回の通常起動では設定を開き、利用者が既定ブラウザの変更を選べる。URL を受信したときは選択画面を優先する。
 2. `src/main.rs` で起動前にイベント受信を登録する。画面ができる前の通知はチャネルで受ける。`src/picker.rs` の待ち行列は、複数リンクを受信順に一件ずつ扱う。処理中に新しい URL が来ても、現在の候補が存在する限り同じ選択を保つ。
 3. `src/browser.rs` が URL を検査する。認証情報付き、ホストなし、HTTP(S) 以外は受け付けない。表示には正規化済みのオリジンを使い、転送には受信した文字列を使う。長いオリジンは中央を省略し、ホスト末尾とポートを残す。ツールチップとアクセシビリティ用ラベルには省略前のオリジンを使う。
 4. ブラウザを標準のアプリ配置先で探索する。Chromium 系は [ユーザーデータの保存先](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/user_data_dir.md) の `Local State` にある [profile.info_cache](https://chromium.googlesource.com/chromium/src/+/bddfeda54e0f2d1d3cb4a3b1bed1ec3d28e1c1b2/chrome/common/pref_names.cc) を読む。対象は実在する通常ディレクトリの Default と Profile 数字。名前のほかに保存先の識別子を併記する。非表示、一時用、シンボリックリンクは候補から除外する。
@@ -21,11 +21,15 @@
 
 ## メニューバーと候補の設定
 
-- `src/menu.rs` が AppKit の [NSStatusBar](https://developer.apple.com/documentation/appkit/nsstatusbar) に [NSStatusItem](https://developer.apple.com/documentation/appkit/nsstatusitem) を置く。項目とアクションの受信先はアプリの存続中保持する。メニューは「設定…」と終了の2項目。ブラウザのアイコンは設定画面を開くときに Mac 上のアプリから取得する。
-- `src/main.rs` が URL、設定表示、終了のイベントを一つのチャネルから受け取り、画面ごとに一つのウィンドウを開く。ウィンドウを閉じた後のイベントでは必要な画面を作り直す。明示的に終了するまで常駐する。定期的なポーリングやログイン項目の登録は行わない。
+- `src/menu.rs` が AppKit の [NSStatusBar](https://developer.apple.com/documentation/appkit/nsstatusbar) に [NSStatusItem](https://developer.apple.com/documentation/appkit/nsstatusitem) を置く。項目とアクションの受信先はアプリの存続中保持する。メニューは「設定…」と「終了」。選択画面の生成失敗時のみ設定画面内に再試行ボタンを表示する。ブラウザのアイコンは設定画面を開くときに Mac 上のアプリから取得する。
+- `src/main.rs` が URL、設定画面の表示、状態照会、終了のイベントを一つのチャネルから受け取り、画面ごとに一つのウィンドウを開く。ウィンドウを閉じた後のイベントでは必要な画面を作り直す。明示的に終了するまで常駐する。定期的なポーリングやログイン項目の登録は行わない。
 - `src/settings.rs` はブラウザをまとめて切り替える行と、個別プロファイルの行を表示する。親をオフにすると子は操作不可になる。親を再びオンにすると以前の子の状態を復元する。候補の検出範囲は選択画面と共通。
 - `src/preferences.rs` は無効にしたブラウザ名と「ブラウザ名/プロファイルディレクトリ」を JSON 配列で保存する。同名のプロファイルや別ブラウザの Default を区別し、表示名を変更しても設定を引き継ぐ。一時ファイルを書き込み、既存ファイルを置換する直前に再読込する。読取に失敗した場合や、別の操作で内容が変わっていた場合は置換を中止し、ディスク上の状態を再読込する。設定が読み取れない間は候補を表示しない。
 - URL 受信時、設定表示時、起動失敗時に候補と設定を読み直し、GPUI の共有状態 `Catalog` 経由で両画面を同期する。リンク選択時にも設定ファイルを再確認し、変更があれば転送せずに一覧を更新する。個別の除外があるブラウザでプロファイルが取得できないときは、プロファイル指定なしの起動を抑止する。候補が0件なら設定を開く操作を表示する。起動直前にも有効な候補か確認する。
+
+## 初期設定
+
+`src/guide.rs` が設定画面の右側にリンクの受け取りとログイン時の起動を表示し、`src/setup.rs` がアプリの配置、既定の受け取り先、ログイン許可状態を確認する。「ログイン時に起動」の帆船をドラッグすると、`src/menu.rs` が AppKit に起動中のアプリのファイル URL とアイコンを渡す。`src/checks.rs` が状態照会をまとめ、古い結果による画面更新を抑止する。設定画面からリンク選択に切り替わったときは、受信時の状況を引き継いで意図しない Return による転送を防ぐ。詳しくは [設計・互換性と実機確認項目](setup-guide.md) を参照。
 
 ## 検証手順
 

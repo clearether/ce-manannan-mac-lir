@@ -1,15 +1,20 @@
 use crate::{
-    browser::{self, Destination},
+    PickerFailed,
+    browser::Destination,
     menu,
     preferences::{Catalog, Preferences},
+    setup::Installation,
     ui::{self, Palette},
 };
 use gpui::{
-    AppContext, Context, FocusHandle, FontWeight, Image, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, Render, Role, ScrollHandle, Size,
-    StatefulInteractiveElement, Styled, Toggled, Window, div, img, px, rgb, size,
+    App, Context, FocusHandle, FontWeight, Image, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Pixels, Render, Role, ScrollHandle, Size, StatefulInteractiveElement, Styled,
+    Toggled, Window, div, img, px, rgb, size,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
+#[path = "guide.rs"]
+mod guide;
+use guide::{Action, Panel};
 
 const BROWSER_HEIGHT: f32 = 50.;
 const PROFILE_HEIGHT: f32 = 42.;
@@ -60,47 +65,68 @@ fn rows(choices: &[Destination], icon: impl Fn(&Destination) -> Option<Arc<Image
     result
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    Row(usize),
+    Action(Action),
+}
+
 pub struct Settings {
     focus: FocusHandle,
     _catalog: gpui::Subscription,
+    _activation: gpui::Subscription,
+    _visibility: gpui::Subscription,
+    _failure: gpui::Subscription,
     scroll: ScrollHandle,
     choices: Vec<Destination>,
     rows: Vec<Row>,
-    selected: Option<usize>,
-    mark: Option<PathBuf>,
+    selected: Option<Selection>,
+    panel: Panel,
     error: Option<&'static str>,
 }
 
 impl Settings {
-    pub fn size(choices: &[Destination]) -> Size<Pixels> {
-        let browsers = choices
-            .chunk_by(|a, b| a.browser_name() == b.browser_name())
-            .count();
-        let profiles = choices.iter().filter(|d| d.profile_dir().is_some()).count();
-        let height = BROWSER_HEIGHT * browsers as f32 + PROFILE_HEIGHT * profiles as f32;
-        size(px(484.), px(142. + height.clamp(50., 380.)))
+    pub fn size(cx: &App) -> Size<Pixels> {
+        cx.primary_display().map_or(size(px(824.), px(490.)), |d| {
+            let bounds = d.visible_bounds().size;
+            size(
+                (bounds.width - px(48.)).clamp(px(702.), px(824.)),
+                (bounds.height - px(80.)).clamp(px(386.), px(490.)),
+            )
+        })
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let choices = cx.global::<Catalog>().choices.clone();
+        let bus = cx.global::<menu::Menu>().bus().clone();
+        let installed = bus.installation.clone().filter(Installation::valid);
+        cx.on_release(move |_, _| bus.settings_open.set(false))
+            .detach();
         Self {
             focus,
             _catalog: cx.observe_global_in::<Catalog>(window, Self::refresh),
+            _activation: cx.observe_window_activation(window, |v, w, cx| {
+                if w.is_window_active() {
+                    v.check(cx);
+                }
+                cx.notify();
+            }),
+            _visibility: cx.observe_window_visibility(window, |_, _, _, cx| cx.notify()),
+            _failure: cx.observe_global_in::<PickerFailed>(window, |_, _, cx| cx.notify()),
             scroll: ScrollHandle::new(),
             rows: rows(&choices, |d| menu::browser_icon(d.app_path())),
             choices,
             selected: None,
-            mark: ui::mark(),
+            panel: Panel::new(installed),
             error: None,
         }
     }
 
-    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn refresh(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let choices = &cx.global::<Catalog>().choices;
         if self.choices != *choices {
-            window.resize(Self::size(choices));
             self.rows = rows(choices, |d| menu::browser_icon(d.app_path()));
             self.choices.clone_from(choices);
             self.selected = None;
@@ -111,6 +137,7 @@ impl Settings {
 
     pub fn reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
+        self.check(cx);
         window.activate_window();
         cx.notify();
     }
@@ -120,7 +147,7 @@ impl Settings {
         let Some(row) = self.rows.get(index).filter(|r| r.editable(prefs)) else {
             return;
         };
-        self.selected = Some(index);
+        self.selected = Some(Selection::Row(index));
         match prefs.toggled(&row.key) {
             Ok(updated) => {
                 self.error = None;
@@ -140,28 +167,49 @@ impl Settings {
         }
         let key = event.keystroke.key.as_str();
         match key {
-            "escape" if !event.is_held => window.remove_window(),
+            "escape" if !event.is_held => {
+                if !cx.stop_active_drag(window) {
+                    window.remove_window();
+                }
+            }
             "up" | "down" | "tab" => {
                 let back = key == "up" || (key == "tab" && event.keystroke.modifiers.shift);
-                let n = self.rows.len();
-                let mut i = self
-                    .selected
-                    .unwrap_or(if back { 0 } else { n.saturating_sub(1) });
-                for _ in 0..n {
-                    i = (i + if back { n - 1 } else { 1 }) % n;
-                    if self.rows[i].editable(&cx.global::<Catalog>().preferences) {
-                        self.selected = Some(i);
-                        self.scroll.scroll_to_item(i);
-                        cx.notify();
-                        break;
-                    }
+                let prefs = &cx.global::<Catalog>().preferences;
+                let mut items: Vec<_> = self
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| row.editable(prefs))
+                    .map(|(i, _)| Selection::Row(i))
+                    .collect();
+                if key == "tab" {
+                    items.extend(self.actions(cx).into_iter().map(Selection::Action));
                 }
-            }
-            "space" | "enter" | "return" if !event.is_held => {
-                if let Some(i) = self.selected {
-                    self.toggle(i, cx);
+                let n = items.len();
+                if n == 0 {
+                    return;
                 }
+                let i = items
+                    .iter()
+                    .position(|item| Some(*item) == self.selected)
+                    .map_or(if back { n - 1 } else { 0 }, |i| {
+                        (i + if back { n - 1 } else { 1 }) % n
+                    });
+                self.selected = Some(items[i]);
+                match items[i] {
+                    Selection::Row(i) => self.scroll.scroll_to_item(i),
+                    Selection::Action(Action::Login) => self.panel.scroll.scroll_to_bottom(),
+                    Selection::Action(_) => self.panel.scroll.set_offset(Default::default()),
+                }
+                cx.notify();
             }
+            "space" | "enter" | "return" if !event.is_held => match self.selected {
+                Some(Selection::Row(i)) => self.toggle(i, cx),
+                Some(Selection::Action(action)) if self.actions(cx).contains(&action) => {
+                    self.act(action, window, cx)
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -172,7 +220,7 @@ impl Settings {
         let editable = row.editable(prefs);
         let on = editable && prefs.enabled(&row.key);
         let profile = row.directory.is_some();
-        let selected = self.selected == Some(i);
+        let selected = self.selected == Some(Selection::Row(i));
         let label = match &row.directory {
             Some(dir) => format!("{}、{}、{dir}", row.browser, row.name),
             None => row.name.clone(),
@@ -263,39 +311,27 @@ impl Settings {
 
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.panel.installed.is_some() && window.is_window_active() && window.is_visible() {
+            let bus = cx.global::<menu::Menu>().bus();
+            if !bus.seen.replace(true) {
+                crate::setup::mark_presented();
+            }
+        }
         let colors = Palette::new(window);
         let prefs = &cx.global::<Catalog>().preferences;
         let count = self.choices.iter().filter(|d| prefs.allows(d)).count();
-        let mut header = div()
+        let header = div()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .h(px(64.))
-            .flex_shrink_0();
-        if let Some(mark) = &self.mark {
-            header = header.child(img(mark.clone()).size(px(46.)));
-        }
-        header = header.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(3.))
-                .child(
-                    div()
-                        .id("heading")
-                        .role(Role::Heading)
-                        .aria_label("リンクを開く候補")
-                        .text_size(px(18.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("リンクを開く候補"),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(colors.sub))
-                        .child("オンにしたブラウザとプロファイルを選択画面に表示します。"),
-                ),
-        );
+            .justify_between()
+            .flex_shrink_0()
+            .child(Self::heading("リンクを開く候補"))
+            .child(
+                div()
+                    .text_color(rgb(colors.sub))
+                    .text_size(px(12.))
+                    .child(format!("{count} 件表示")),
+            );
         let mut list = div()
             .id("browsers")
             .flex()
@@ -327,69 +363,46 @@ impl Render for Settings {
         } else {
             self.error
         };
-        let status = match message {
-            Some(error) => error.to_owned(),
-            None if count == 0 => "表示する候補がありません".into(),
-            None => format!("選択画面に {count} 件表示"),
-        };
-        let footer = div()
+        let mut left = div()
             .flex()
-            .flex_shrink_0()
-            .items_center()
-            .justify_between()
-            .h(px(40.))
-            .px(px(3.))
-            .text_size(px(12.))
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.))
+            .gap(px(12.))
+            .child(header)
             .child(
                 div()
-                    .text_color(rgb(if message.is_some() {
-                        colors.error
-                    } else {
-                        colors.sub
-                    }))
-                    .child(status),
+                    .text_color(rgb(colors.sub))
+                    .text_size(px(13.))
+                    .child("オンにしたブラウザとプロファイルを表示します。"),
             )
-            .child(
+            .child(list);
+        if let Some(message) =
+            message.or_else(|| (count == 0).then_some("表示する候補がありません"))
+        {
+            left = left.child(
                 div()
-                    .id("system-settings")
-                    .role(Role::Button)
-                    .aria_label(
-                        "システム設定を開く。デスクトップと Dock で既定のブラウザを変更できます",
-                    )
-                    .text_color(rgb(colors.accent))
-                    .cursor_pointer()
-                    .hover(move |s| s.underline())
-                    .child("システム設定を開く ↗")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let task = cx.background_spawn(async { browser::open_settings() });
-                        cx.spawn_in(window, async move |this, cx| {
-                            let ok = task.await;
-                            let _ = this.update_in(cx, |view, _, cx| {
-                                if !ok {
-                                    view.error = Some("システム設定を開けませんでした。");
-                                }
-                                cx.notify();
-                            });
-                        })
-                        .detach();
-                        this.error = None;
-                    })),
+                    .text_size(px(12.))
+                    .text_color(rgb(colors.error))
+                    .child(message),
             );
+        }
+        if cx.global::<PickerFailed>().0 {
+            left = left.child(self.button(Action::Retry, "保留中のリンクを再表示", colors, cx));
+        }
         div()
             .size_full()
             .flex()
-            .flex_col()
-            .px(px(18.))
-            .py(px(12.))
-            .gap(px(6.))
+            .p(px(20.))
+            .gap(px(20.))
             .bg(rgb(colors.base))
             .text_color(rgb(colors.fg))
             .text_size(px(14.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .child(header)
-            .child(list)
-            .child(footer)
+            .child(left)
+            .child(div().flex_shrink_0().w(px(1.)).bg(rgb(colors.border)))
+            .child(self.setup_panel(colors, cx))
     }
 }
 
