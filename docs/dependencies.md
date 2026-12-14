@@ -1,6 +1,6 @@
 # ソース公開と依存ライブラリ
 
-公開候補は `clearether/ce-manannan-mac-lir`。Switchbar と Velja は動作の調査に使った。両アプリのコードや画像は取り込んでいない。リポジトリ内のアイコンは新規生成したもの。ブラウザのロゴ、利用者のプロファイル、実際の URL 履歴は含めない。
+ce-manannan のソースと独自素材は [MIT License](../LICENSE) で公開する。Switchbar と Velja は動作の調査に使った。両アプリのコードや画像は取り込んでいない。リポジトリ内のアイコンは新規生成したもの。ブラウザのロゴ、利用者のプロファイル、実際の URL 履歴は含めない。
 
 ## 直接依存
 
@@ -16,7 +16,7 @@
 | [serde_json](https://github.com/serde-rs/json/blob/master/Cargo.toml) | プロファイル一覧の読取と表示設定の保存 | MIT または Apache-2.0 |
 | [url](https://github.com/servo/rust-url/blob/main/url/Cargo.toml) | URL 検査 | MIT または Apache-2.0 |
 
-この表は各プロジェクトの上流の宣言の確認結果。ソースには Cargo の依存指定を置き、第三者ライブラリのソースを同梱しない。ce-manannan 自体のライセンスは未指定。[GitHub でのソース公開と利用許諾](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/licensing-a-repository) は別途判断する。
+この表は各プロジェクトの上流の宣言の確認結果。依存ライブラリにはそれぞれのライセンスが適用される。リポジトリには Cargo の依存指定を置き、第三者ライブラリのソースを同梱しない。
 
 ## Apple Silicon 向けの依存確認
 
@@ -26,6 +26,6 @@ MPL-2.0 を宣言する2件のうち、`cbindgen 0.28.0` は GPUI のビルド�
 
 ## 公開前の確認
 
-1. `Cargo.lock` をアプリのソースと一緒に管理する。`Scripts/setup.sh` で固定したバージョンの依存を取得する。
+1. `Cargo.lock` と `LICENSE` をアプリのソースと一緒に管理する。`Scripts/setup.sh` で固定したバージョンの依存を取得する。ローカルの署名設定 `.signing-identity`、証明書、秘密鍵、`build/` と `target/` の生成物は公開対象から外す。
 2. `Scripts/licenses.sh` で現在の Mac 向けの依存一覧を `build/dependencies.tsv` に出力する。未宣言は REVIEW と表示される。各バージョンに含まれる LICENSE、NOTICE、ソースや素材ごとの特記も確認する。一覧の生成だけで再配布の条件を満たしたとはみなさない。
 3. バイナリを配布する場合は、実際に同梱する依存と素材について各条件を満たし、[Apache-2.0 第4条](https://www.apache.org/licenses/LICENSE-2.0#redistribution) などが求めるライセンス本文・表示・通知を同梱する。現行のパッケージはローカル試用向け。GitHub Actions はテストとビルド確認を行い、バイナリ公開は行わない。

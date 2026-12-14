@@ -1,6 +1,12 @@
 # ce-manannan のアイコン
 
-内蔵の image_gen で新規生成。元画像は [AppIcon.png](../Resources/AppIcon.png)。パッケージ時に sips で各解像度を作成し、iconutil で ICNS にまとめる。変換できない環境では同じ PNG 群から ICNS を直接構築する。
+内蔵の image_gen で新規生成。元画像は [AppIcon.png](../Resources/AppIcon.png)。パッケージ時に [Scripts/icon.sh](../Scripts/icon.sh) が `sips` で各解像度の PNG を作り、macOS 標準の `iconutil` で ICNS にまとめる。変換に失敗した場合はパッケージ作成を中止する。エラーの詳細は `build/icons/iconutil.log` で確認できる。
+
+## 小さいアイコンの検証
+
+16px と 32px の画像だけが壊れていても、最大サイズの画像を縮小すると正常に見える。そこで、生成した ICNS を `iconutil` で展開し、[Scripts/verify_icon.swift](../Scripts/verify_icon.swift) で等倍と 2 倍の計 10 枚を変換前の PNG と比較する。画像が欠けている、寸法が違う、または色の差が大きい場合はパッケージ作成を中止する。
+
+比較には、sRGB の各色にアルファ値を乗じた RGBA 値を使う。画像ごとに全チャンネルの絶対差（0〜255）を平均し、8 までを許容する。macOS 27.2.1 での正常な変換では最大 3.64、手作業で ICNS を組み立てて色化けした 16px と 32px の画像ではそれぞれ 85.59、92.92 だった。
 
 ## 生成プロンプト
 

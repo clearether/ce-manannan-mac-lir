@@ -15,6 +15,9 @@ use std::sync::Arc;
 #[path = "guide.rs"]
 mod guide;
 use guide::{Action, Panel};
+#[path = "profile_help.rs"]
+mod profile_help;
+use profile_help::Notice;
 
 const BROWSER_HEIGHT: f32 = 50.;
 const PROFILE_HEIGHT: f32 = 42.;
@@ -80,6 +83,8 @@ pub struct Settings {
     scroll: ScrollHandle,
     choices: Vec<Destination>,
     rows: Vec<Row>,
+    notices: Vec<Notice>,
+    access_link_failed: bool,
     selected: Option<Selection>,
     panel: Panel,
     error: Option<&'static str>,
@@ -99,7 +104,9 @@ impl Settings {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let choices = cx.global::<Catalog>().choices.clone();
+        let discovery = &cx.global::<Catalog>().discovery;
+        let choices = discovery.choices.clone();
+        let notices = Notice::list(&discovery.issues);
         let bus = cx.global::<menu::Menu>().bus().clone();
         let installed = bus.installation.clone().filter(Installation::valid);
         cx.on_release(move |_, _| bus.settings_open.set(false))
@@ -109,6 +116,9 @@ impl Settings {
             _catalog: cx.observe_global_in::<Catalog>(window, Self::refresh),
             _activation: cx.observe_window_activation(window, |v, w, cx| {
                 if w.is_window_active() {
+                    if !cx.global::<Catalog>().discovery.issues.is_empty() {
+                        cx.set_global(Catalog::load());
+                    }
                     v.check(cx);
                 }
                 cx.notify();
@@ -118,6 +128,8 @@ impl Settings {
             scroll: ScrollHandle::new(),
             rows: rows(&choices, |d| menu::browser_icon(d.app_path())),
             choices,
+            notices,
+            access_link_failed: false,
             selected: None,
             panel: Panel::new(installed),
             error: None,
@@ -125,10 +137,15 @@ impl Settings {
     }
 
     fn refresh(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let choices = &cx.global::<Catalog>().choices;
-        if self.choices != *choices {
-            self.rows = rows(choices, |d| menu::browser_icon(d.app_path()));
-            self.choices.clone_from(choices);
+        let discovery = &cx.global::<Catalog>().discovery;
+        let changed = !self.notices.iter().map(|n| &n.issue).eq(&discovery.issues);
+        if changed {
+            self.notices = Notice::list(&discovery.issues);
+            self.access_link_failed = false;
+        }
+        if changed || self.choices != discovery.choices {
+            self.rows = rows(&discovery.choices, |d| menu::browser_icon(d.app_path()));
+            self.choices.clone_from(&discovery.choices);
             self.selected = None;
             self.scroll = ScrollHandle::new();
         }
@@ -183,7 +200,13 @@ impl Settings {
                     .map(|(i, _)| Selection::Row(i))
                     .collect();
                 if key == "tab" {
-                    items.extend(self.actions(cx).into_iter().map(Selection::Action));
+                    for action in self.actions(cx) {
+                        if matches!(action, Action::ProfileAccess | Action::ReloadProfiles) {
+                            items.insert(0, Selection::Action(action));
+                        } else {
+                            items.push(Selection::Action(action));
+                        }
+                    }
                 }
                 let n = items.len();
                 if n == 0 {
@@ -197,7 +220,12 @@ impl Settings {
                     });
                 self.selected = Some(items[i]);
                 match items[i] {
-                    Selection::Row(i) => self.scroll.scroll_to_item(i),
+                    Selection::Row(i) => self
+                        .scroll
+                        .scroll_to_item(i + usize::from(!self.notices.is_empty())),
+                    Selection::Action(Action::ProfileAccess | Action::ReloadProfiles) => {
+                        self.scroll.set_offset(Default::default())
+                    }
                     Selection::Action(Action::Login) => self.panel.scroll.scroll_to_bottom(),
                     Selection::Action(_) => self.panel.scroll.set_offset(Default::default()),
                 }
@@ -242,7 +270,7 @@ impl Settings {
             .pl(px(if profile { 52. } else { 12. }))
             .pr(px(14.))
             .bg(rgb(if selected { colors.picked } else { colors.card }));
-        if i > 0 && !profile {
+        if (i > 0 || !self.notices.is_empty()) && !profile {
             line = line.border_t_1().border_color(rgb(colors.border));
         }
         if editable {
@@ -320,7 +348,7 @@ impl Render for Settings {
         let colors = Palette::new(window);
         let prefs = &cx.global::<Catalog>().preferences;
         let count = self.choices.iter().filter(|d| prefs.allows(d)).count();
-        let header = div()
+        let mut header = div()
             .flex()
             .items_center()
             .justify_between()
@@ -332,6 +360,9 @@ impl Render for Settings {
                     .text_size(px(12.))
                     .child(format!("{count} 件表示")),
             );
+        if !self.notices.is_empty() {
+            header = header.child(self.button(Action::ReloadProfiles, "再読み込み", colors, cx));
+        }
         let mut list = div()
             .id("browsers")
             .flex()
@@ -344,10 +375,13 @@ impl Render for Settings {
             .border_1()
             .border_color(rgb(colors.border))
             .bg(rgb(colors.card));
+        if !self.notices.is_empty() {
+            list = list.child(self.profile_help(colors, cx));
+        }
         for i in 0..self.rows.len() {
             list = list.child(self.render_row(i, colors, cx));
         }
-        if self.rows.is_empty() {
+        if self.rows.is_empty() && self.notices.is_empty() {
             list = list.child(
                 div()
                     .flex()

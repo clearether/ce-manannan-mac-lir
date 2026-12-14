@@ -4,7 +4,7 @@ use objc2_foundation::{
 };
 use serde_json::Value;
 use std::{
-    env, fs,
+    env, fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -139,28 +139,65 @@ fn profile_number(dir: &str) -> Option<u32> {
     number.parse().ok()
 }
 
-fn profiles(root: &Path) -> Vec<Profile> {
-    let Some(state) = fs::read(root.join("Local State"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-    else {
-        return vec![];
-    };
-    let Some(entries) = state
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileError {
+    AccessDenied,
+    Unreadable,
+    Invalid,
+    NoProfiles,
+}
+
+impl From<io::Error> for ProfileError {
+    fn from(error: io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::PermissionDenied => Self::AccessDenied,
+            _ => Self::Unreadable,
+        }
+    }
+}
+
+enum ProfileIndex {
+    Missing,
+    Available(Vec<Profile>),
+}
+
+fn profiles(root: &Path) -> Result<ProfileIndex, ProfileError> {
+    let path = root.join("Local State");
+    // Only an absent directory entry permits an unqualified launch. A dangling
+    // symlink or a file disappearing between inspection and read is not enough.
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ProfileIndex::Missing),
+        Err(e) => return Err(e.into()),
+        Ok(meta) if !meta.is_file() => return Err(ProfileError::Unreadable),
+        Ok(_) => {}
+    }
+    let state: Value =
+        serde_json::from_slice(&fs::read(path)?).map_err(|_| ProfileError::Invalid)?;
+    let entries = state
         .pointer("/profile/info_cache")
         .and_then(Value::as_object)
-    else {
-        return vec![];
-    };
+        .ok_or(ProfileError::Invalid)?;
     let mut results = Vec::new();
     for (dir, entry) in entries {
-        if (dir != "Default" && profile_number(dir).is_none())
-            || !entry.is_object()
-            || entry["is_omitted"] == true
-            || entry["is_ephemeral"] == true
-            || !root.join(dir).symlink_metadata().is_ok_and(|m| m.is_dir())
-        {
+        if dir != "Default" && profile_number(dir).is_none() {
             continue;
+        }
+        // A malformed flag must not turn a hidden or temporary profile into a choice.
+        if !entry.is_object()
+            || ["is_omitted", "is_ephemeral"]
+                .iter()
+                .any(|key| entry.get(key).is_some_and(|v| !v.is_boolean()))
+        {
+            return Err(ProfileError::Invalid);
+        }
+        if entry["is_omitted"] == true || entry["is_ephemeral"] == true {
+            continue;
+        }
+        match root.join(dir).symlink_metadata() {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
         }
         let name: String = entry["name"]
             .as_str()
@@ -180,20 +217,43 @@ fn profiles(root: &Path) -> Vec<Profile> {
             },
         });
     }
+    if results.is_empty() {
+        return Err(ProfileError::NoProfiles);
+    }
     results.sort_by_key(|p| profile_number(&p.dir));
-    results
+    Ok(ProfileIndex::Available(results))
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Target {
+    Browser,
+    MissingIndex(PathBuf),
+    Profile(PathBuf, Profile),
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Destination {
     app: PathBuf,
     browser: &'static Browser,
-    profile: Option<(PathBuf, Profile)>,
+    target: Target,
 }
 
-pub fn discover() -> Vec<Destination> {
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProfileIssue {
+    pub browser: &'static str,
+    pub app: PathBuf,
+    pub reason: ProfileError,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Discovery {
+    pub choices: Vec<Destination>,
+    pub issues: Vec<ProfileIssue>,
+}
+
+pub fn discover() -> Discovery {
     let Some(home) = env::home_dir() else {
-        return vec![];
+        return Discovery::default();
     };
     discover_in(
         &[
@@ -205,8 +265,8 @@ pub fn discover() -> Vec<Destination> {
     )
 }
 
-fn discover_in(folders: &[PathBuf], support: &Path) -> Vec<Destination> {
-    let mut choices = Vec::new();
+fn discover_in(folders: &[PathBuf], support: &Path) -> Discovery {
+    let mut result = Discovery::default();
     for browser in BROWSERS {
         let Some(app) = folders
             .iter()
@@ -215,25 +275,39 @@ fn discover_in(folders: &[PathBuf], support: &Path) -> Vec<Destination> {
         else {
             continue;
         };
-        if let Some(data) = browser.data {
+        let target = if let Some(data) = browser.data {
             let root = support.join(data);
-            let found = profiles(&root);
-            if !found.is_empty() {
-                choices.extend(found.into_iter().map(|p| Destination {
-                    app: app.clone(),
-                    browser,
-                    profile: Some((root.clone(), p)),
-                }));
-                continue;
+            match profiles(&root) {
+                Ok(ProfileIndex::Available(found)) => {
+                    result
+                        .choices
+                        .extend(found.into_iter().map(|p| Destination {
+                            app: app.clone(),
+                            browser,
+                            target: Target::Profile(root.clone(), p),
+                        }));
+                    continue;
+                }
+                Ok(ProfileIndex::Missing) => Target::MissingIndex(root),
+                Err(reason) => {
+                    result.issues.push(ProfileIssue {
+                        browser: browser.name,
+                        app,
+                        reason,
+                    });
+                    continue;
+                }
             }
-        }
-        choices.push(Destination {
+        } else {
+            Target::Browser
+        };
+        result.choices.push(Destination {
             app,
             browser,
-            profile: None,
+            target,
         });
     }
-    choices
+    result
 }
 
 impl Destination {
@@ -246,7 +320,10 @@ impl Destination {
     }
 
     pub fn profile_dir(&self) -> Option<&str> {
-        self.profile.as_ref().map(|(_, p)| p.dir.as_str())
+        match &self.target {
+            Target::Profile(_, p) => Some(&p.dir),
+            _ => None,
+        }
     }
 
     // Browser names are fixed by BROWSERS. Profile display names can change or collide.
@@ -258,15 +335,13 @@ impl Destination {
     }
 
     pub fn labels(&self) -> (String, String) {
-        match &self.profile {
-            Some((_, p)) => (
+        match &self.target {
+            Target::Profile(_, p) => (
                 p.name.clone(),
                 format!("{}  ·  {}", self.browser.name, p.dir),
             ),
-            None if self.browser.data.is_some() => {
-                (self.browser.name.into(), "プロファイル指定なし".into())
-            }
-            None => (self.browser.name.into(), "ブラウザで開く".into()),
+            Target::MissingIndex(_) => (self.browser.name.into(), "プロファイル指定なし".into()),
+            Target::Browser => (self.browser.name.into(), "ブラウザで開く".into()),
         }
     }
 
@@ -275,9 +350,9 @@ impl Destination {
             return None;
         }
         let mut cmd = Command::new("/usr/bin/open");
-        if let Some((root, profile)) = &self.profile {
-            // The profile may have been deleted or renamed while the picker was open.
-            if !profiles(root).contains(profile) {
+        if let Target::Profile(root, profile) = &self.target {
+            if !matches!(profiles(root), Ok(ProfileIndex::Available(list)) if list.contains(profile))
+            {
                 return None;
             }
             cmd.arg("-n")
@@ -287,6 +362,11 @@ impl Destination {
                 .arg(format!("--profile-directory={}", profile.dir))
                 .arg("--ignore-profile-directory-if-not-exists");
         } else {
+            if let Target::MissingIndex(root) = &self.target
+                && !matches!(profiles(root), Ok(ProfileIndex::Missing))
+            {
+                return None;
+            }
             cmd.arg("-a").arg(&self.app).arg("-u");
         }
         cmd.arg(&link.raw);
@@ -298,18 +378,26 @@ impl Destination {
     }
 }
 
-fn desktop_settings_command() -> Command {
+#[derive(Clone, Copy)]
+pub enum SettingsPane {
+    Desktop,
+    FilesAndFolders,
+}
+
+fn settings_command(pane: SettingsPane) -> Command {
     let mut cmd = Command::new("/usr/bin/open");
-    cmd.args([
-        "-b",
-        "com.apple.systempreferences",
-        "x-apple.systempreferences:com.apple.Desktop-Settings.extension",
-    ]);
+    let url = match pane {
+        SettingsPane::Desktop => "x-apple.systempreferences:com.apple.Desktop-Settings.extension",
+        SettingsPane::FilesAndFolders => {
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+        }
+    };
+    cmd.args(["-b", "com.apple.systempreferences", url]);
     cmd
 }
 
-pub fn open_desktop_settings() -> bool {
-    run(desktop_settings_command())
+pub fn open_settings(pane: SettingsPane) -> bool {
+    run(settings_command(pane))
 }
 
 fn run(mut cmd: Command) -> bool {

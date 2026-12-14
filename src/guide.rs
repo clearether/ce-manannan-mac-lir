@@ -1,4 +1,4 @@
-//! System integration controls in the right column of Settings.
+//! System integration controls in Settings.
 use super::{Selection, Settings};
 use crate::{
     Event, PickerFailed, browser,
@@ -15,6 +15,8 @@ use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
+    ProfileAccess,
+    ReloadProfiles,
     DefaultBrowser,
     Desktop,
     Login,
@@ -75,6 +77,12 @@ impl Settings {
 
     pub(super) fn actions(&self, cx: &Context<Self>) -> Vec<Action> {
         let mut actions = Vec::new();
+        if self.needs_profile_access() {
+            actions.push(Action::ProfileAccess);
+        }
+        if !self.notices.is_empty() {
+            actions.push(Action::ReloadProfiles);
+        }
         if cx.global::<PickerFailed>().0 {
             actions.push(Action::Retry);
         }
@@ -90,17 +98,30 @@ impl Settings {
             return;
         }
         match action {
+            Action::ReloadProfiles => {
+                cx.set_global(crate::preferences::Catalog::load());
+            }
             Action::Retry => cx.global::<Menu>().bus().user(Event::Retry),
             Action::Login => {
                 setup::open_login_items(MainThreadMarker::new().expect("AppKit thread"))
             }
-            Action::Desktop => {
-                self.panel.link_error = None;
-                let task = cx.background_spawn(async { browser::open_desktop_settings() });
+            Action::Desktop | Action::ProfileAccess => {
+                let pane = if action == Action::ProfileAccess {
+                    self.access_link_failed = false;
+                    browser::SettingsPane::FilesAndFolders
+                } else {
+                    self.panel.link_error = None;
+                    browser::SettingsPane::Desktop
+                };
+                let task = cx.background_spawn(async move { browser::open_settings(pane) });
                 cx.spawn_in(window, async move |this, cx| {
                     if !task.await {
                         let _ = this.update_in(cx, |v, _, cx| {
-                            v.panel.link_error = Some("システム設定を開けませんでした。");
+                            if action == Action::ProfileAccess {
+                                v.access_link_failed = v.needs_profile_access();
+                            } else {
+                                v.panel.link_error = Some("システム設定を開けませんでした。");
+                            }
                             cx.notify();
                         });
                     }
@@ -157,7 +178,7 @@ impl Settings {
         c: Palette,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let primary = action == Action::DefaultBrowser;
+        let primary = matches!(action, Action::DefaultBrowser | Action::ProfileAccess);
         let selected = self.selected == Some(Selection::Action(action));
         let mut button = div()
             .id(("setup", action as usize))
@@ -168,6 +189,11 @@ impl Settings {
             .justify_center()
             .flex_shrink_0()
             .rounded(px(8.))
+            .px(px(if action == Action::ReloadProfiles {
+                8.
+            } else {
+                0.
+            }))
             .py(px(6.))
             .text_size(px(13.))
             .line_height(px(20.))

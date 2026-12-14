@@ -14,41 +14,83 @@
     --card: light-dark(#fff, #202832);
     --border: light-dark(#dce3eb, #36414f);
     --accent: light-dark(#006167, #77eee0);
+    --picked: light-dark(#d6f2f3, #163f49);
+    --error: light-dark(#ab352e, #ffaca3);
+    --on: light-dark(#007f78, #078b85);
   }
   * { box-sizing: border-box }
-  body { display: grid; place-items: center; min-height: 100vh; margin: 0; font: 13px/20px system-ui }
+  body { display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; min-height: 100vh;
+         margin: 0; padding: 16px; font: 13px/20px system-ui; color: var(--fg) }
   figure { margin: 0; width: min(824px, 100%) }
-  figcaption { text-align: center; margin-bottom: 12px }
+  figcaption { text-align: center; margin-bottom: 14px }
+  fieldset { display: flex; justify-content: center; gap: 16px; border: 0; margin: 0; padding: 6px }
+  label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font-weight: 600 }
+  input { accent-color: var(--accent); margin: 0 }
+  figure:has(#allowed:checked) .denied, figure:has(#denied:checked) .allowed { display: none }
   main { display: grid; grid-template-columns: 1fr 357px; gap: 20px; padding: 20px;
          background: var(--base); color: var(--fg); border-radius: 12px; min-height: 490px }
-  section { display: flex; flex-direction: column; gap: 9px }
+  section { display: flex; flex-direction: column; gap: 12px; min-width: 0 }
   aside { padding-left: 20px; border-left: 1px solid var(--border) }
   aside section + section { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 16px }
   h2 { margin: 0; font-size: 17px; line-height: 24px }
+  header, .status { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap }
+  small { font-size: 12px; color: var(--sub) }
+  .notice { padding: 12px; background: var(--picked); display: grid; gap: 8px }
+  .notice p { color: var(--fg) }
+  .notice b { font-size: 15px }
+  .status small { color: var(--error) }
   p { margin: 0; color: var(--sub) }
-  ul { margin: 6px 0 0; list-style: none; flex: 1; padding: 0; border-radius: 12px;
-       border: 1px solid var(--border); background: var(--card) }
-  li { padding: 15px; font-weight: 600; font-size: 15px }
+  .list { border-radius: 12px; overflow: hidden; flex: 1; border: 1px solid var(--border); background: var(--card) }
+  ul { margin: 0; list-style: none; padding: 0 }
+  li { display: flex; align-items: center; gap: 8px; padding: 15px; font-weight: 600; font-size: 15px }
   li.profile { padding: 11px 15px 11px 52px; font-weight: 400; font-size: 14px }
+  li small { margin-left: auto }
   li:last-child { border-top: 1px solid var(--border) }
-  li::after { content: ""; float: right; width: 16px; height: 16px; background: white;
-              border: 2px solid #078b85; border-left-width: 16px; border-radius: 12px }
+  li::after { content: ""; flex: none; width: 16px; height: 16px; background: white;
+              border: 2px solid var(--on); border-left-width: 16px; border-radius: 12px }
+  li:not(.profile)::after { margin-left: auto }
   span { padding: 6px 10px; border-radius: 8px; background: var(--card); border: 1px solid var(--border);
          text-align: center; color: var(--accent); font-weight: 600 }
   span.primary { background: var(--accent); color: var(--base); border-color: transparent }
   strong { text-align: center }
   img { display: block; margin: 0 auto 3px }
-  @media(max-width:700px) { main { grid-template-columns: 1fr } aside { border: 0; padding: 0 } }
+  @media(max-width:760px) { main { grid-template-columns: 1fr } aside { border: 0; padding: 0 } }
+  @media(max-width:410px) { main { padding: 12px } li.profile { padding-left: 26px } }
 </style>
 </head>
 <body>
 <figure>
-  <figcaption>設定画面のプレビュー · 操作は Mac アプリで行えます。</figcaption>
+  <figcaption>
+    <b>設定画面のプレビュー</b>
+    <fieldset aria-label="Google Chrome のアクセス許可の表示例">
+      <label><input type="radio" id="denied" name="permission" checked>許可前</label>
+      <label><input type="radio" id="allowed" name="permission">許可後</label>
+    </fieldset>
+    <small>表示例を切り替えても、Mac の設定は変わりません。</small>
+  </figcaption>
   <main>
     <section>
-      <h2>リンクを開く候補</h2>
+      <header>
+        <h2>リンクを開く候補</h2>
+        <small class="denied">1 件表示</small>
+        <span class="denied">再読み込み</span>
+        <small class="allowed">3 件表示</small>
+      </header>
       <p>オンにしたブラウザとプロファイルを表示します。</p>
-      <ul><li>Google Chrome</li><li class="profile">個人用</li><li class="profile">仕事用</li><li>Safari</li></ul>
+      <div class="list">
+        <div class="notice denied">
+          <strong style="text-align: left">プロファイルの表示に必要な設定</strong>
+          <p>「ce-manannan」を展開して、使うブラウザを<br>オンにします。戻ると自動で更新します。</p>
+          <span class="primary">「ファイルとフォルダ」を開く ↗</span>
+          <div class="status"><b>Google Chrome</b><small>要許可</small></div>
+        </div>
+        <ul>
+          <li class="allowed">Google Chrome</li>
+          <li class="profile allowed">個人用 <small>Default</small></li>
+          <li class="profile allowed">仕事用 <small>Profile 1</small></li>
+          <li>Safari</li>
+        </ul>
+      </div>
     </section>
     <aside>
       <section>

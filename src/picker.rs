@@ -87,7 +87,9 @@ impl Pending {
         if self.links.is_empty() {
             return vec![];
         }
-        catalog.preferences.filter(catalog.choices.clone())
+        catalog
+            .preferences
+            .filter(catalog.discovery.choices.clone())
     }
 
     pub fn size(&self, count: usize) -> Size<Pixels> {
@@ -117,7 +119,7 @@ impl Pending {
             })
             .unwrap_or(0);
         if before != new.get(self.selected) {
-            self.confirmed = false;
+            self.protect();
         }
     }
 
@@ -390,10 +392,15 @@ impl Render for Picker {
         let start = self.pending.selected / PAGE * PAGE;
         for i in start..(start + PAGE).min(count) {
             let (name, detail) = if setup {
-                (
-                    "設定を開く".into(),
-                    "ブラウザまたはプロファイルをオンにしてください".into(),
-                )
+                let catalog = cx.global::<Catalog>();
+                let detail = if !catalog.preferences.readable() {
+                    "設定ファイルの状態を確認してください"
+                } else if !catalog.discovery.issues.is_empty() {
+                    "プロファイルの状態と利用できる候補を確認してください"
+                } else {
+                    "ブラウザまたはプロファイルをオンにしてください"
+                };
+                ("設定を開く".into(), detail.into())
             } else {
                 self.choices[i].labels()
             };
@@ -592,7 +599,7 @@ mod tests {
     fn rediscovery_updates_a_renamed_profile_without_consuming_the_link() {
         let f = crate::browser::tests::Fixture::with_profiles();
         let snapshot = || Catalog {
-            choices: f.choices(),
+            discovery: f.discover(),
             preferences: f.preferences(),
         };
         let mut pending = Pending::default();
@@ -605,7 +612,7 @@ mod tests {
         pending.reselect(&old, &new);
         assert_eq!(pending.selected, 0);
         assert_eq!(new[0].key(), old[1].key());
-        assert_eq!(new[0].labels(), refreshed.choices[0].labels());
+        assert_eq!(new[0].labels(), refreshed.discovery.choices[0].labels());
         assert_eq!(new[0].labels().0, "変更後");
         assert_eq!(
             pending.links.front().unwrap().origin,
@@ -694,6 +701,55 @@ mod tests {
 #[cfg(test)]
 mod guard_tests {
     use super::*;
+
+    #[test]
+    fn losing_chrome_requires_a_new_selection_before_return_can_open_safari() {
+        let f = crate::browser::tests::Fixture::with_profiles();
+        let catalog = || Catalog {
+            discovery: f.discover(),
+            preferences: f.preferences(),
+        };
+        let mut p = Pending::default();
+        p.receive(vec!["https://waiting.test/".into()]);
+        let old = p.destinations(&catalog());
+        assert!(!p.needs_choice());
+        f.state("{");
+        let new = p.destinations(&catalog());
+        assert_eq!(new.len(), 1);
+        assert_eq!(new[0].browser_name(), "Safari");
+        p.reselect(&old, &new);
+        assert!(p.needs_choice());
+        assert_eq!(p.links.len(), 1);
+        p.step(1, false);
+        assert!(!p.needs_choice());
+    }
+
+    #[test]
+    fn recovering_from_zero_choices_cannot_consume_or_confirm_pending_links() {
+        let f = crate::browser::tests::Fixture::with_profiles();
+        f.preferences().toggled("Safari").unwrap();
+        let mut pending = Pending::default();
+        pending.receive(vec!["https://one.test/".into(), "https://two.test/".into()]);
+        let visible = |p: &Pending| {
+            p.destinations(&Catalog {
+                discovery: f.discover(),
+                preferences: f.preferences(),
+            })
+        };
+        let old = visible(&pending);
+        f.state("{}");
+        let empty = visible(&pending);
+        assert!(empty.is_empty());
+        pending.reselect(&old, &empty);
+        f.state(r#"{"profile":{"info_cache":{"Default":{"name":"変更後"}}}}"#);
+        let restored = visible(&pending);
+        assert_eq!(restored.len(), 1);
+        pending.reselect(&empty, &restored);
+        assert!(pending.needs_choice());
+        assert_eq!(pending.links.len(), 2);
+        assert_eq!(pending.links[0].origin, "https://one.test");
+        assert_eq!(pending.links[1].origin, "https://two.test");
+    }
 
     #[test]
     fn late_events_and_completion_never_confirm_a_different_link() {

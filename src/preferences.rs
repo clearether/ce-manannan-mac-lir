@@ -13,7 +13,7 @@ pub struct Preferences {
 
 // Both windows see one snapshot, including when only the profile names changed.
 pub struct Catalog {
-    pub choices: Vec<Destination>,
+    pub discovery: browser::Discovery,
     pub preferences: Preferences,
 }
 
@@ -22,7 +22,7 @@ impl gpui::Global for Catalog {}
 impl Catalog {
     pub fn load() -> Self {
         Self {
-            choices: browser::discover(),
+            discovery: browser::discover(),
             preferences: Preferences::load(),
         }
     }
@@ -70,7 +70,7 @@ impl Preferences {
         if choice.profile_dir().is_some() {
             return self.enabled(&choice.key());
         }
-        // An unreadable profile index must not make a hidden profile reachable
+        // A missing profile index must not make a hidden profile reachable
         // via an unqualified launch into the last-used profile.
         !self.has_hidden_profiles(browser)
     }

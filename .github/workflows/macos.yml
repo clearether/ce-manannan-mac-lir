@@ -14,5 +14,6 @@ jobs:
       - run: cargo fmt --check
       - run: cargo test --locked
       - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: bash Scripts/test_signing.sh
       - run: Scripts/package_app.sh
       - run: Scripts/licenses.sh

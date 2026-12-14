@@ -30,8 +30,12 @@ impl Fixture {
         self.0.join("Google/Chrome")
     }
 
-    pub(crate) fn choices(&self) -> Vec<Destination> {
+    pub(crate) fn discover(&self) -> Discovery {
         discover_in(std::slice::from_ref(&self.0), &self.0)
+    }
+
+    pub(crate) fn choices(&self) -> Vec<Destination> {
+        self.discover().choices
     }
 
     pub(crate) fn with_profiles() -> Self {
@@ -92,14 +96,161 @@ fn display_origin_only() {
 }
 
 #[test]
-fn unusable_index_always_has_an_explicit_browser_only_choice() {
+fn invalid_or_empty_index_never_offers_unqualified_launch() {
     let f = Fixture::new();
-    for state in ["{", "{}", r#"{"profile":{"info_cache":[]}}"#] {
+    fs::create_dir(f.chrome().join("Default")).unwrap();
+    use ProfileError::{Invalid, NoProfiles};
+    for (state, reason) in [
+        ("{", Invalid),
+        ("{}", Invalid),
+        (r#"{"profile":{"info_cache":[]}}"#, Invalid),
+        (r#"{"profile":{"info_cache":{"Default":null}}}"#, Invalid),
+        (
+            r#"{"profile":{"info_cache":{"Default":{"is_omitted":"true"}}}}"#,
+            Invalid,
+        ),
+        (r#"{"profile":{"info_cache":{}}}"#, NoProfiles),
+        (r#"{"profile":{"info_cache":{"Profile 2":{}}}}"#, NoProfiles),
+        (
+            r#"{"profile":{"info_cache":{"Default":{"is_ephemeral":true}}}}"#,
+            NoProfiles,
+        ),
+    ] {
         f.state(state);
-        let choices = f.choices();
-        assert_eq!(choices.len(), 2);
-        assert_eq!(choices[0].labels().1, "プロファイル指定なし");
-        assert_eq!(choices[1].labels().0, "Safari");
+        let result = f.discover();
+        assert_eq!(result.choices.len(), 1);
+        assert_eq!(result.choices[0].browser_name(), "Safari");
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].browser, "Google Chrome");
+        assert_eq!(result.issues[0].reason, reason);
+    }
+}
+
+#[test]
+fn missing_index_allows_unqualified_launch_only_while_still_missing() {
+    let f = Fixture::new();
+    let choices = f.choices();
+    assert_eq!(choices[0].labels().1, "プロファイル指定なし");
+    let link = Link::parse("https://example.test/".into()).unwrap();
+    assert!(choices[0].command(&link).is_some());
+    f.state("{");
+    assert!(choices[0].command(&link).is_none());
+    fs::create_dir(f.chrome().join("Default")).unwrap();
+    f.state(r#"{"profile":{"info_cache":{"Default":{}}}}"#);
+    assert!(choices[0].command(&link).is_none());
+    assert!(f.choices()[0].command(&link).is_some());
+}
+
+#[test]
+fn denied_index_blocks_stale_and_new_choices_until_access_returns() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::with_profiles();
+    let old = f.choices();
+    let prefs = f.preferences().toggled("Google Chrome/Profile 1").unwrap();
+    let path = f.chrome().join("Local State");
+    let saved = fs::metadata(&path).unwrap().permissions();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let link = Link::parse("https://example.test/".into()).unwrap();
+    assert!(old[0].command(&link).is_none());
+    let denied = f.discover();
+    assert_eq!(denied.issues.len(), 1);
+    assert_eq!(denied.issues[0].reason, ProfileError::AccessDenied);
+    let visible = f.preferences().filter(denied.choices);
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].browser_name(), "Safari");
+    fs::set_permissions(path, saved).unwrap();
+    let recovered = f.discover();
+    assert!(recovered.issues.is_empty());
+    assert!(old == recovered.choices);
+    assert!(prefs.changed_on_disk().is_none());
+    let visible = f.preferences().filter(recovered.choices);
+    assert_eq!(
+        visible.iter().map(Destination::key).collect::<Vec<_>>(),
+        ["Google Chrome/Default", "Safari"]
+    );
+}
+
+#[test]
+fn both_macos_permission_errors_are_distinct_from_other_io_failures() {
+    for errno in [1, 13] {
+        // Darwin EPERM and EACCES
+        assert_eq!(
+            ProfileError::from(io::Error::from_raw_os_error(errno)),
+            ProfileError::AccessDenied
+        );
+    }
+    assert_eq!(
+        ProfileError::from(io::Error::other("fixture")),
+        ProfileError::Unreadable
+    );
+}
+
+#[test]
+fn non_file_and_broken_symlink_are_not_missing_indexes() {
+    let f = Fixture::new();
+    let stale = f.choices();
+    let link = Link::parse("https://example.test/".into()).unwrap();
+    let path = f.chrome().join("Local State");
+    fs::create_dir(&path).unwrap();
+    assert_eq!(f.discover().issues[0].reason, ProfileError::Unreadable);
+    assert!(stale[0].command(&link).is_none());
+    fs::remove_dir(&path).unwrap();
+    std::os::unix::fs::symlink(f.chrome().join("absent"), path).unwrap();
+    assert_eq!(f.discover().issues[0].reason, ProfileError::Unreadable);
+    assert!(stale[0].command(&link).is_none());
+}
+
+#[test]
+fn chromium_browsers_recover_independently_without_changing_other_browsers() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let browsers = [
+        ("Google Chrome", "com.google.Chrome", "Google/Chrome"),
+        ("Microsoft Edge", "com.microsoft.edgemac", "Microsoft Edge"),
+        (
+            "Brave Browser",
+            "com.brave.Browser",
+            "BraveSoftware/Brave-Browser",
+        ),
+        ("Vivaldi", "com.vivaldi.Vivaldi", "Vivaldi"),
+        ("Chromium", "org.chromium.Chromium", "Chromium"),
+    ];
+    f.install("Firefox", "org.mozilla.firefox");
+    for (browser, id, dir) in browsers {
+        f.install(browser, id);
+        let root = f.0.join(dir);
+        fs::create_dir_all(root.join("Default")).unwrap();
+        let path = root.join("Local State");
+        fs::write(&path, br#"{"profile":{"info_cache":{"Default":{}}}}"#).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let denied = f.discover();
+    assert_eq!(
+        denied
+            .choices
+            .iter()
+            .map(Destination::key)
+            .collect::<Vec<_>>(),
+        ["Safari", "Firefox"]
+    );
+    assert_eq!(denied.issues.len(), 5);
+    for (i, (browser, _, dir)) in browsers.into_iter().enumerate() {
+        assert_eq!(denied.issues[i].browser, browser);
+        assert_eq!(denied.issues[i].reason, ProfileError::AccessDenied);
+        fs::set_permissions(
+            f.0.join(dir).join("Local State"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        let result = f.discover();
+        assert_eq!(result.issues.len(), 4 - i);
+        assert_eq!(result.choices.len(), 3 + i);
+        assert!(
+            result
+                .choices
+                .iter()
+                .any(|choice| choice.key() == format!("{browser}/Default"))
+        );
     }
 }
 
@@ -184,14 +335,13 @@ fn stale_choice_cannot_launch_a_different_profile_or_app() {
 }
 
 #[test]
-fn symlinked_profiles_are_ignored_and_fallback_is_explicit() {
+fn symlinked_profiles_do_not_enable_unqualified_launch() {
     let f = Fixture::new();
     std::os::unix::fs::symlink(&f.0, f.chrome().join("Profile 1")).unwrap();
     f.state(r#"{"profile":{"info_cache":{"Profile 1":{"name":"仕事"}}}}"#);
     let choices = f.choices();
-    assert_eq!(choices.len(), 2);
-    assert!(choices[0].profile.is_none());
-    assert_eq!(choices[0].labels().1, "プロファイル指定なし");
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].browser_name(), "Safari");
 }
 
 #[test]
@@ -274,7 +424,7 @@ fn same_profile_directory_in_another_browser_is_independent() {
 fn profile_exclusions_block_unqualified_launch_if_the_index_disappears() {
     let f = Fixture::with_profiles();
     let prefs = f.preferences().toggled("Google Chrome/Default").unwrap();
-    f.state("{");
+    fs::remove_file(f.chrome().join("Local State")).unwrap();
     let choices = f.choices();
     assert!(choices[0].profile_dir().is_none());
     assert!(!prefs.allows(&choices[0]));
@@ -393,7 +543,7 @@ fn stale_window_cannot_overwrite_an_external_change() {
 
 #[test]
 fn desktop_button_targets_the_dock_pane_in_system_settings() {
-    let cmd = desktop_settings_command();
+    let cmd = settings_command(SettingsPane::Desktop);
     assert_eq!(cmd.get_program(), "/usr/bin/open");
     assert_eq!(
         cmd.get_args().collect::<Vec<_>>(),
@@ -401,6 +551,20 @@ fn desktop_button_targets_the_dock_pane_in_system_settings() {
             "-b",
             "com.apple.systempreferences",
             "x-apple.systempreferences:com.apple.Desktop-Settings.extension"
+        ]
+    );
+}
+
+#[test]
+fn permission_button_opens_only_files_and_folders() {
+    let cmd = settings_command(SettingsPane::FilesAndFolders);
+    assert_eq!(cmd.get_program(), "/usr/bin/open");
+    assert_eq!(
+        cmd.get_args().collect::<Vec<_>>(),
+        [
+            "-b",
+            "com.apple.systempreferences",
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
         ]
     );
 }
