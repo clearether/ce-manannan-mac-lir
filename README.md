@@ -110,3 +110,7 @@ open -a "$app" 'https://example.com/'
 - [設定画面の設計](docs/setup-guide.md)・[設計レビュー](docs/setup-review.md)
 - [依存ライブラリと公開時の確認事項](docs/dependencies.md)
 - [アイコンの制作記録](docs/icon.md)
+
+## ライセンス
+
+[MIT License](LICENSE) です。依存ライブラリはそれぞれのライセンスに従います。
