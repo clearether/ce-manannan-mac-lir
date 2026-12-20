@@ -29,7 +29,7 @@
 
 ### Chromium 系のプロファイルとアクセス許可
 
-Chrome、Edge、Brave、Vivaldi、Chromium は同じ判定を使う。検出結果を「開ける候補」と「設定だけに出す理由」に分ける。理由はメモリ上の分類だけで、読み取ったファイルの内容やエラーの原文は表示・保存しない。
+Chrome、Edge、Brave、Vivaldi、Chromium、Phi は同じ判定を使う。Phi の保存先は `~/Library/Application Support/com.phibrowser.Mac`。検出結果を「開ける候補」と「設定だけに出す理由」に分ける。理由はメモリ上の分類だけで、読み取ったファイルの内容やエラーの原文は表示・保存しない。
 
 | 検出結果 | リンクの選択画面 | 設定画面 |
 | --- | --- | --- |
@@ -41,6 +41,18 @@ Chrome、Edge、Brave、Vivaldi、Chromium は同じ判定を使う。検出結�
 [macOS 27 のデータ保護](https://developer.apple.com/documentation/macos-release-notes/macos-27-release-notes?changes=latest_minor)を踏まえ、許可は利用者が「プライバシーとセキュリティ」→「ファイルとフォルダ」→「ce-manannan」でブラウザごとに選ぶ。複数のブラウザで拒否されても設定先は一つ。ボタンはこの画面を開くだけで、フルディスクアクセスを求めない。設定ウィンドウに戻ったら一覧を再検出し、実際に読み取れたときに案内を消す。許可を見送っても他の候補は使える。
 
 起動直前には個別候補の存在と名前を照合する。「指定なし」もファイルの不在が続いている場合だけ許す。選択済みの候補が更新で消えたらリンクを保持し、別の候補で開くには選び直しを求める。設定画面がアクティブなままで自動更新が起きない場合に備え、問題がある間は「再読み込み」を表示する。[設計・実装・テストのレビュー記録](profile-review.md)も参照。
+
+### Phi の起動
+
+Phi 2.22.0（Chromium 158）で確認した。Phi は Swift のシェルから Chromium を起動し、`--` で始まらない起動引数を捨てる（[ChromiumLauncher.m](https://github.com/phibrowser/phibrowser-mac/blob/main/Sources/ChromiumBridge/ChromiumLauncher.m)）。そのため `open -n -a Phi.app --args --profile-directory=… <URL>` では、未起動時・起動中のどちらでも URL が開かない。`open -a Phi.app -u <URL>` は開くが、外部から受けたリンクは Phi の [URL ルール](https://github.com/phibrowser/phibrowser-mac/blob/main/docs/url-rules.md)と直前のウインドウでプロファイルが決まる。
+
+Phi のプロファイルは「スペース」に結び付いている。[Phi.sdef](https://github.com/phibrowser/phibrowser-mac/blob/main/Resources/Phi.sdef) の `list spaces` は各スペースの `profileId`（`Default`、`Profile 1` など `Local State` と同じディレクトリ名）を返す。`src/phi.rs` は `/usr/bin/osascript` を次の順に呼ぶ。
+
+1. `list windows` でウインドウを待つ（未起動時の復元待ちに最大10秒）。`list spaces` で対象プロファイルのスペースを集める。
+2. いずれかのスペースを表示中のウインドウがあればそれを使う。なければ Phi を前面に出して `activate space` を送り、ウインドウの `activeSpaceId` が切り替わるまで最大3秒待つ。
+3. `make new tab at window id <W>` でタブを作り、`list tabs` でタブ ID のスペースが対象プロファイルのものか確かめてから、そのウインドウを前面に出す。
+
+どの段階でも失敗、拒否、形式不正、時間切れは起動失敗として扱い、別のウインドウやプロファイルで開き直さない。URL、スペース ID、ウインドウ番号はスクリプト本文に埋め込まず `on run argv` の引数で渡す。確認より前にタブが別のスペースへ入った場合、タブはすでに読み込みを始めている。失敗として報告するだけで閉じない。macOS の[オートメーションの許可](https://developer.apple.com/documentation/bundleresources/information-property-list/nsappleeventsusagedescription)が必要なので `NSAppleEventsUsageDescription` を宣言した。Phi の Phi Suite 命令は、命令名と成否を Phi 側の分析に送る。URL や ID は含まれない。
 
 ### 更新時のコード署名
 
@@ -73,6 +85,7 @@ macOS は署名に含まれる指定要件（Designated Requirement、DR）を�
 
 - `cargo test --locked` で不正 URL、オリジン表示、壊れた設定、プロファイルの順序と同名表示、起動引数、候補の消失、複数 URL とキャンセルを検証する。合成データでブラウザの入れ替え、長い接続先の省略位置、連続クリック、親子の切り替え、名前の変更、全件オフ、保存と再読込、常駐中の設定ファイル破損、保存失敗も確認する。既定設定の変更や実ブラウザの起動は行わない。
 - `Scripts/package_app.sh` でリリースビルド、アイコン生成、plist 構文検査、署名検証、実行ファイル種別と容量の確認を行う。
+- Phi は未起動時と起動中、対象プロファイルのスペースを表示中のウインドウがある場合とない場合で、目的のスペースにだけタブが一つ増えるか確認する。初回のオートメーション許可を拒否した場合に失敗表示になることも確認する。
 - 手動確認ではまず README の明示起動で Esc と閉じる操作を試す。次にブラウザの未起動時と起動中の両方で別々のプロファイルを選び、目的のプロファイルだけにタブが一つ増えるか確認する。
 - 連続する二件を受信したときは、一件目を Esc で取り消し、二件目だけを開く。明暗両方の外観、長いホスト名、候補が七件以上のページ移動、メニューから終了したときにプロセスが残らないことも確認する。
 - 設定と選択画面を両方閉じて、帆船アイコンが残ることを確認する。再度リンクを開き、設定画面で一部の候補をオフにする。候補数と選択画面の一致、全件オフからの復帰、子の状態の保持、アプリ再起動後の反映を確認する。確認後は元の設定に戻す。

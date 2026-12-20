@@ -214,6 +214,7 @@ fn chromium_browsers_recover_independently_without_changing_other_browsers() {
         ),
         ("Vivaldi", "com.vivaldi.Vivaldi", "Vivaldi"),
         ("Chromium", "org.chromium.Chromium", "Chromium"),
+        ("Phi", "com.phibrowser.Mac", "com.phibrowser.Mac"),
     ];
     f.install("Firefox", "org.mozilla.firefox");
     for (browser, id, dir) in browsers {
@@ -233,7 +234,7 @@ fn chromium_browsers_recover_independently_without_changing_other_browsers() {
             .collect::<Vec<_>>(),
         ["Safari", "Firefox"]
     );
-    assert_eq!(denied.issues.len(), 5);
+    assert_eq!(denied.issues.len(), 6);
     for (i, (browser, _, dir)) in browsers.into_iter().enumerate() {
         assert_eq!(denied.issues[i].browser, browser);
         assert_eq!(denied.issues[i].reason, ProfileError::AccessDenied);
@@ -243,7 +244,7 @@ fn chromium_browsers_recover_independently_without_changing_other_browsers() {
         )
         .unwrap();
         let result = f.discover();
-        assert_eq!(result.issues.len(), 4 - i);
+        assert_eq!(result.issues.len(), 5 - i);
         assert_eq!(result.choices.len(), 3 + i);
         assert!(
             result
@@ -310,6 +311,42 @@ fn command_preserves_one_url_argument_and_never_uses_the_default_handler() {
     assert_eq!(&args[2..], &["-u", raw]);
     f.state("{}");
     assert!(choices[0].command(&link).is_none());
+}
+
+#[test]
+fn phi_profiles_open_through_spaces_and_are_rechecked_before_launch() {
+    let f = Fixture::new();
+    f.install("Phi", "com.phibrowser.Mac");
+    let root = f.0.join("com.phibrowser.Mac");
+    fs::create_dir_all(root.join("Profile 1")).unwrap();
+    let path = root.join("Local State");
+    fs::write(
+        &path,
+        r#"{"profile":{"info_cache":{"Profile 1":{"name":"仕事"}}}}"#,
+    )
+    .unwrap();
+    let choices = f.choices();
+    let phi = choices.iter().find(|c| c.browser_name() == "Phi").unwrap();
+    assert_eq!(phi.key(), "Phi/Profile 1");
+    let link = Link::parse("https://example.test/".into()).unwrap();
+    // Phi drops URLs on its command line, so no `open` command is ever built.
+    assert!(matches!(phi.plan(&link), Some(Plan::Phi("Profile 1"))));
+    assert!(phi.command(&link).is_none());
+    fs::write(
+        &path,
+        r#"{"profile":{"info_cache":{"Profile 1":{"name":"個人"}}}}"#,
+    )
+    .unwrap();
+    assert!(phi.plan(&link).is_none());
+    fs::write(
+        &path,
+        r#"{"profile":{"info_cache":{"Profile 1":{"name":"仕事"}}}}"#,
+    )
+    .unwrap();
+    assert!(phi.plan(&link).is_some());
+    f.install("Phi", "org.example.Synthetic");
+    assert!(phi.plan(&link).is_none());
+    assert!(!phi.open(&link));
 }
 
 #[test]

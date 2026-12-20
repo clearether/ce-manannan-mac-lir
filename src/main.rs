@@ -1,6 +1,7 @@
 mod browser;
 mod checks;
 mod menu;
+mod phi;
 mod picker;
 mod preferences;
 mod settings;

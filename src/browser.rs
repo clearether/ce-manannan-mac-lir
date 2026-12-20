@@ -109,6 +109,11 @@ const BROWSERS: &[Browser] = &[
         data: Some("Chromium"),
     },
     Browser {
+        name: "Phi",
+        bundle_id: crate::phi::BUNDLE_ID,
+        data: Some("com.phibrowser.Mac"),
+    },
+    Browser {
         name: "Firefox",
         bundle_id: "org.mozilla.firefox",
         data: None,
@@ -231,6 +236,12 @@ enum Target {
     Profile(PathBuf, Profile),
 }
 
+enum Plan<'a> {
+    Open(Command),
+    // Phi ignores --profile-directory URLs; see phi.rs.
+    Phi(&'a str),
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Destination {
     app: PathBuf,
@@ -345,7 +356,8 @@ impl Destination {
         }
     }
 
-    fn command(&self, link: &Link) -> Option<Command> {
+    // Recheck the app and the profile right before every launch.
+    fn plan(&self, link: &Link) -> Option<Plan<'_>> {
         if !self.browser.matches_app(&self.app) {
             return None;
         }
@@ -354,6 +366,9 @@ impl Destination {
             if !matches!(profiles(root), Ok(ProfileIndex::Available(list)) if list.contains(profile))
             {
                 return None;
+            }
+            if self.browser.bundle_id == crate::phi::BUNDLE_ID {
+                return Some(Plan::Phi(&profile.dir));
             }
             cmd.arg("-n")
                 .arg("-a")
@@ -370,11 +385,25 @@ impl Destination {
             cmd.arg("-a").arg(&self.app).arg("-u");
         }
         cmd.arg(&link.raw);
-        Some(cmd)
+        Some(Plan::Open(cmd))
+    }
+
+    #[cfg(test)]
+    fn command(&self, link: &Link) -> Option<Command> {
+        match self.plan(link)? {
+            Plan::Open(cmd) => Some(cmd),
+            Plan::Phi(_) => None,
+        }
     }
 
     pub fn open(&self, link: &Link) -> bool {
-        self.command(link).is_some_and(run)
+        match self.plan(link) {
+            Some(Plan::Open(cmd)) => run(cmd),
+            Some(Plan::Phi(profile)) => {
+                crate::phi::open(&mut crate::phi::Osascript, profile, &link.raw)
+            }
+            None => false,
+        }
     }
 }
 
